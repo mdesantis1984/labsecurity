@@ -80,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("mark-fp", "claim a false positive: checked against public data, then accepted, proposed or rejected", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
     p.add_argument("--justification", metavar="LABEL",
-                   help="why it is a false positive, one of: " + ", ".join(evidence.JUSTIFICATIONS)
+                   help="required: why it is a false positive, one of: " + ", ".join(evidence.JUSTIFICATIONS)
                    + f" (OpenVEX: {evidence.OPENVEX_URL})")
     p.add_argument("--reason", required=True, help='"<file:line> - why it is not exploitable"')
     p.add_argument("--evidence-url", metavar="URL",

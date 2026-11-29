@@ -201,3 +201,11 @@ def test_help_lists_every_subcommand(capsys):
     with pytest.raises(SystemExit):
         commands.build_parser().parse_args(["--help"])
     assert "pre-PR gate" in capsys.readouterr().out
+
+
+def test_mark_fp_help_says_the_justification_is_required(capsys):
+    with pytest.raises(SystemExit) as exc:
+        commands.dispatch(["mark-fp", "--help"])
+    assert exc.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--justification LABEL required:" in out
