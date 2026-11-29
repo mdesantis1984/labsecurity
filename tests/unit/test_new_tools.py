@@ -325,7 +325,7 @@ def test_trufflehog_runs_like_gitleaks_on_the_repository_history(tmp_path, monke
     call = ctx.compose.calls[0]
     assert call.service == "trufflehog" and call.entrypoint == "sh"
     assert (str(ctx.project), "/repo", "ro") in call.mounts and (str(ctx.raw), "/out", "rw") in call.mounts
-    assert call.env["GIT_CONFIG_VALUE_0"] == "*" and call.env["HOME"] == "/tmp"
+    assert call.env["GIT_CONFIG_VALUE_0"] == "*" and call.env["HOME"] == "/out/.home"
     assert out.status == "ok" and out.scan_type == "Trufflehog Scan" and out.test_title == "trufflehog"
     assert out.report == ctx.raw / "trufflehog.jsonl"
 
@@ -738,3 +738,29 @@ def test_trufflehog_and_gitleaks_can_read_a_linked_worktree(tmp_path, monkeypatc
     for call in ctx.compose.calls:
         assert (str(common), str(common), "ro") in call.mounts
         assert (str(ctx.project), "/repo", "ro") in call.mounts
+
+
+def test_opengrep_home_is_a_private_folder_of_the_run_not_tmp(tmp_path):
+    """Sonar S5443: HOME in a publicly writable directory. Opengrep's HOME is a 0700 folder of the private run directory."""
+    ctx = make_ctx(tmp_path, files=("app.py",))
+    ctx.langs = {"python": 1}
+    ctx.appsec = SimpleNamespace(rules=[])
+    ctx.compose.write = lambda: (ctx.raw / "opengrep.json").write_text('{"results": [], "errors": []}')
+    tools.run_opengrep(ctx)
+    call = next(c for c in ctx.compose.calls if c.service == "opengrep")
+    assert call.env["HOME"] == "/out/.home" and (str(ctx.raw), "/out", "rw") in call.mounts
+    assert oct((ctx.raw / ".home").stat().st_mode & 0o777) == "0o700"
+
+
+def test_no_scanner_container_gets_a_shared_tmp_as_home():
+    import inspect
+
+    source = inspect.getsource(tools)
+    assert '"HOME": "/tmp"' not in source and "mktemp /tmp" not in source
+
+
+def test_the_eslint_image_declares_a_non_root_user_and_a_new_tag():
+    root = Path(__file__).resolve().parents[2]
+    dockerfile = (root / "docker/eslint/Dockerfile").read_text()
+    assert "\nUSER node\n" in dockerfile and dockerfile.index("USER node") < dockerfile.index("ENTRYPOINT")
+    assert "image: labsecurity/eslint:10.16.0-r1" in (root / "compose.yaml").read_text()

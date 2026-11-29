@@ -39,7 +39,7 @@ DOTNET_SCRIPT = r"""
 umask 077
 mkdir -p "$LABSEC_SARIF_DIR"
 # The token only reaches the scanner through a short-lived settings file inside the container.
-SETTINGS=$(mktemp /tmp/labsec-XXXXXX.xml)
+SETTINGS=$(mktemp -t --suffix=.xml labsec-XXXXXX)  # the container's own temp dir, never the host's
 trap 'rm -f "$SETTINGS"' EXIT
 printf '<SonarQubeAnalysisProperties xmlns="http://www.sonarsource.com/msbuild/integration/2015/1">\n<Property Name="sonar.token">%s</Property>\n</SonarQubeAnalysisProperties>\n' "$SONAR_TOKEN" > "$SETTINGS"
 # Pass 1 (security): SDK security rules + SecurityCodeScan + Meziantou, one SARIF per project; labsec/reports.py keeps the
@@ -359,6 +359,23 @@ def _out_mount(ctx: Ctx):
     return (str(ctx.raw), "/out", "rw")
 
 
+def _zap_home(zap_dir: Path) -> str:
+    """ZAP mounts only its own folder: its HOME is a 0700 folder inside it."""
+    home = zap_dir / ".home"
+    home.mkdir(mode=0o700, exist_ok=True)
+    home.chmod(0o700)
+    return "/zap/wrk/.home"
+
+
+def _home(ctx: Ctx, inside: str = "/out") -> str:
+    """HOME for a scanner container: a 0700 folder of the private run directory (mounted at `inside`), never a shared /tmp.
+    The tools write only settings and caches there; it lives and goes with the run directory."""
+    home = ctx.raw / ".home"
+    home.mkdir(mode=0o700, exist_ok=True)
+    home.chmod(0o700)
+    return f"{inside}/.home"
+
+
 # ----------------------------------------------------------------------------- runners
 def run_opengrep(ctx: Ctx) -> ToolOutcome:
     wanted: list[str] = []
@@ -392,7 +409,7 @@ def run_opengrep(ctx: Ctx) -> ToolOutcome:
         "opengrep",
         command,
         mounts=mounts,
-        env={"HOME": "/tmp"},
+        env={"HOME": _home(ctx)},
         workdir="/src",
         log_path=ctx.raw / "opengrep.log",
     )
@@ -421,7 +438,7 @@ def run_eslint(ctx: Ctx) -> ToolOutcome:
         "eslint",
         command,
         mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx)],
-        env={"HOME": "/tmp"},
+        env={"HOME": _home(ctx)},
         workdir="/src",
         log_path=ctx.raw / "eslint.log",
     )
@@ -477,11 +494,11 @@ def run_gitleaks(ctx: Ctx) -> ToolOutcome:
     if ctx.is_git:
         mounts = [(str(ctx.project), "/repo", "ro"), _out_mount(ctx), config_mount, *git_metadata_mounts(ctx.project)]
         command = ["git", "/repo", f"--log-opts={ctx.branch}"]
-        env = {"HOME": "/tmp", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
+        env = {"HOME": _home(ctx), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
     else:
         mounts = [(str(ctx.work), "/repo", "ro"), _out_mount(ctx), config_mount]
         command = ["dir", "/repo"]
-        env = {"HOME": "/tmp"}
+        env = {"HOME": _home(ctx)}
     command += [
         "--config",
         "/config/gitleaks.toml",
@@ -649,7 +666,7 @@ def run_zap(ctx: Ctx) -> ToolOutcome:
         "zap",
         command,
         mounts=[(str(zap_dir), "/zap/wrk", "rw")],
-        env={"HOME": "/tmp"},
+        env={"HOME": _zap_home(zap_dir)},
         workdir="/zap/wrk",
         log_path=ctx.raw / "zap.log",
         timeout=3600,
@@ -682,10 +699,10 @@ def run_trufflehog(ctx: Ctx) -> ToolOutcome:
         return ToolOutcome("trufflehog", "skipped", reason="offline: verification needs the provider")
     if ctx.is_git:
         mounts = [(str(ctx.project), "/repo", "ro"), _out_mount(ctx), *git_metadata_mounts(ctx.project)]
-        env = {"HOME": "/tmp", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
+        env = {"HOME": _home(ctx), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
     else:
         mounts = [(str(ctx.work), "/repo", "ro"), _out_mount(ctx)]
-        env = {"HOME": "/tmp"}
+        env = {"HOME": _home(ctx)}
     result = ctx.compose.run_tool(
         "trufflehog",
         trufflehog_command(is_git=ctx.is_git, branch=ctx.branch),
@@ -728,7 +745,7 @@ def run_osv_scanner(ctx: Ctx) -> ToolOutcome:
         "osv-scanner",
         osv_command(),
         mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx), config],
-        env={"HOME": "/tmp"},
+        env={"HOME": _home(ctx)},
         workdir="/src",
         log_path=ctx.raw / "osv-scanner.log",
     )
@@ -760,7 +777,7 @@ def run_zizmor(ctx: Ctx) -> ToolOutcome:
         zizmor_command(),
         entrypoint="sh",
         mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx)],
-        env={"HOME": "/tmp"},
+        env={"HOME": _home(ctx)},
         workdir="/src",
         log_path=ctx.raw / "zizmor.log",
     )
@@ -792,7 +809,7 @@ def run_hadolint(ctx: Ctx) -> ToolOutcome:
         "hadolint",
         hadolint_command(files),
         mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx), config],
-        env={"HOME": "/tmp"},
+        env={"HOME": _home(ctx)},
         workdir="/src",
         log_path=ctx.raw / "hadolint.log",
     )
@@ -818,7 +835,7 @@ def run_syft(ctx: Ctx) -> ToolOutcome:
         "syft",
         syft_command(ctx.slug),
         mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx)],
-        env={"HOME": "/tmp", "SYFT_CHECK_FOR_APP_UPDATE": "false"},
+        env={"HOME": _home(ctx), "SYFT_CHECK_FOR_APP_UPDATE": "false"},
         workdir="/src",
         log_path=ctx.raw / "syft.log",
     )

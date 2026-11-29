@@ -101,7 +101,7 @@ Silicon needs Rosetta enabled ("Use Rosetta for x86_64/amd64 emulation") for the
   - **Licenses.** TruffleHog AGPL-3.0, Hadolint GPL-3.0, OSV-Scanner Apache-2.0, zizmor MIT, Syft Apache-2.0 (GitHub license
     API). See `THIRD_PARTY_NOTICES.md`.
 - **Locally built images** (`docker compose --profile tools build`): `labsecurity/opengrep:2.1.0-r1`, `labsecurity/dotnet-analyzers:10.0.404-r3`
-  (new digest of the SDK tag plus Meziantou.Analyzer 3.0.343), `labsecurity/eslint:10.16.0`, `labsecurity/zap:2.17.1-r1`. Licenses and what is downloaded versus shipped: `docs/RULES.md`.
+  (new digest of the SDK tag plus Meziantou.Analyzer 3.0.343), `labsecurity/eslint:10.16.0-r1` (`-r1`: the image declares `USER node`), `labsecurity/zap:2.17.1-r1`. Licenses and what is downloaded versus shipped: `docs/RULES.md`.
 - **PostgreSQL 18.7 upgrade advisory.** Within 18.x no dump/restore is needed, but the release fixes several index-corruption
   bugs and advises REINDEX of affected indexes and a fresh full backup (older incremental backups should not be trusted):
   https://www.postgresql.org/docs/release/18.7/ . Run `scripts/backup.sh` before `docker compose up -d`.

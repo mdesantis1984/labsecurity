@@ -13,6 +13,8 @@ COPY package.json package-lock.json eslint.config.mjs ./
 RUN npm ci --ignore-scripts --omit=dev \
  && chmod -R a+rX /opt/labsec
 
-# The scan runs as the invoking host user; the work copy is mounted read-only at /src.
+# The scan runs as the invoking host user (--user overrides this); the image itself never defaults to root.
+USER node
+# The work copy is mounted read-only at /src.
 WORKDIR /src
 ENTRYPOINT ["/opt/labsec/eslint/node_modules/.bin/eslint"]

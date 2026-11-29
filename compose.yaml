@@ -224,7 +224,7 @@ services:
     profiles: ["tools"]
     build:
       context: ./docker/eslint
-    image: labsecurity/eslint:10.16.0
+    image: labsecurity/eslint:10.16.0-r1
     network_mode: none
 
   gitleaks:
