@@ -25,9 +25,10 @@ flowchart TB
   subgraph S["Scanner containers (profile tools)"]
     direction LR
     C["Opengrep"]
-    D["Gitleaks"]
-    E["Trivy"]
+    D["Gitleaks, TruffleHog"]
+    E["Trivy, OSV-Scanner, Syft"]
     F["ESLint"]
+    Q["zizmor, Hadolint"]
     G[".NET analyzers"]
     H["ZAP, loopback only"]
     P["sonar-scanner"]
@@ -45,10 +46,19 @@ flowchart TB
   classDef data fill:#8fd6c4,stroke:#1a7f64,color:#06261f
   class A,R actor
   class B cli
-  class C,D,E,F,G,H,P scanner
+  class C,D,E,F,G,H,P,Q scanner
   class J,L service
   class K,M,O data
 ```
+
+## Tools
+
+The scanners are one-shot containers of the `tools` profile. A single table in `labsec/tools.py` (`TOOLS`: name, runner,
+category, DefectDojo scan type) drives the lap. Categories: `sast` (Opengrep, ESLint, .NET analyzers), `secrets` (Gitleaks,
+TruffleHog), `sca` (Trivy, OSV-Scanner), `iac` (zizmor, Hadolint), `sbom` (Syft), `quality` (SonarQube) and `dast` (ZAP);
+Trivy also reports `iac` and `container` findings. Syft only writes a CycloneDX SBOM into the run folder. TruffleHog and
+OSV-Scanner are the only ones that need the network (`LABSEC_OFFLINE=1` skips them); TruffleHog and Hadolint are copyleft and
+run only as unmodified upstream images. The tools and their conditions are listed in [CLI.md](CLI.md#tools).
 
 ## Dependency direction
 

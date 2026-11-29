@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -73,6 +74,7 @@ class ToolOutcome:
     scan_type: str | None = None
     test_title: str | None = None
     detail: dict = field(default_factory=dict)
+    artifact: Path | None = None  # a file kept next to the raw outputs and never imported (the Syft SBOM)
 
 
 @dataclass
@@ -105,6 +107,95 @@ class Ctx:
     @property
     def is_git(self) -> bool:
         return (self.project / ".git").exists()
+
+
+# ----------------------------------------------------------------------------- registry
+@dataclass(frozen=True)
+class ToolSpec:
+    """One row of the tool table: what it is called, which function runs it, what it looks for and how it is imported.
+
+    `category` is the primary kind of finding (sast, secrets, sca, iac, sbom, quality, dast); `secondary` lists the
+    other kinds the tool also reports. `scan_type` and `test_title` say how the report enters DefectDojo; DefectDojo
+    closes old findings per test type, so no two rows share one. `runner` is the name of the function in this module
+    that runs the tool, or None when another runner returns its outcome (dotnet-analyzers comes out of `run_sonar`).
+    """
+
+    name: str
+    runner: str | None
+    category: str
+    scan_type: str | None = None
+    test_title: str | None = None
+    secondary: tuple[str, ...] = ()
+
+
+# Order is the run order: ESLint runs before SonarQube because its report is imported there as external issues.
+TOOLS: tuple[ToolSpec, ...] = (
+    ToolSpec("opengrep", "run_opengrep", "sast", "Semgrep JSON Report", "opengrep"),
+    ToolSpec("gitleaks", "run_gitleaks", "secrets", "Gitleaks Scan", "gitleaks"),
+    ToolSpec("trufflehog", "run_trufflehog", "secrets", "Trufflehog Scan", "trufflehog"),
+    ToolSpec("trivy", "run_trivy", "sca", "Trivy Scan", "trivy", secondary=("iac", "container")),
+    ToolSpec("osv-scanner", "run_osv_scanner", "sca", "OSV Scan", "osv-scanner"),
+    ToolSpec("zizmor", "run_zizmor", "iac", "SARIF", "zizmor"),
+    ToolSpec("hadolint", "run_hadolint", "iac", "Hadolint Dockerfile check", "hadolint"),
+    ToolSpec("syft", "run_syft", "sbom"),
+    ToolSpec("eslint", "run_eslint", "sast", "ESLint Scan", "eslint"),
+    ToolSpec("sonarqube", "run_sonar", "quality", "SonarQube Scan", "sonarqube"),
+    ToolSpec("dotnet-analyzers", None, "sast", "SARIF", "dotnet-analyzers"),
+    ToolSpec("zap", "run_zap", "dast", "ZAP Scan", "zap"),
+)
+
+
+def spec(name: str) -> ToolSpec:
+    for row in TOOLS:
+        if row.name == name:
+            return row
+    raise KeyError(name)
+
+
+def runners() -> list[tuple[str, Callable]]:
+    """(name, runner) in run order. Resolved on every call, so the pipeline always runs the current function."""
+    module = sys.modules[__name__]
+    return [(row.name, getattr(module, row.runner)) for row in TOOLS if row.runner]
+
+
+def offline() -> bool:
+    """`LABSEC_OFFLINE=1`: the lap must not contact any provider (secret verification, the OSV database)."""
+    return os.environ.get("LABSEC_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+
+
+def _scope_files(ctx: Ctx) -> list[str]:
+    return list(ctx.scope.files) if ctx.scope is not None else []
+
+
+_LOCKFILE_NAMES = frozenset(
+    {
+        "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "Pipfile.lock", "poetry.lock",
+        "uv.lock", "pdm.lock", "go.mod", "Cargo.lock", "composer.lock", "Gemfile.lock", "pom.xml", "gradle.lockfile",
+        "buildscript-gradle.lockfile", "packages.lock.json", "pubspec.lock", "mix.lock", "conan.lock", "renv.lock",
+    }
+)
+_WORKFLOW = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+
+
+def lockfiles(files) -> list[str]:
+    """Lockfiles and manifests OSV-Scanner can read among `files` (relative POSIX paths)."""
+    found = []
+    for rel in files:
+        name = rel.rsplit("/", 1)[-1]
+        if name in _LOCKFILE_NAMES or (name.startswith("requirements") and name.endswith(".txt")):
+            found.append(rel)
+    return sorted(found)
+
+
+def workflow_files(files) -> list[str]:
+    return sorted(rel for rel in files if _WORKFLOW.match(rel))
+
+
+def dockerfiles(files) -> list[str]:
+    """`Dockerfile`, `*.Dockerfile` and `Containerfile` among `files`."""
+    return sorted(
+        rel for rel in files if (name := rel.rsplit("/", 1)[-1]) in ("Dockerfile", "Containerfile") or name.endswith(".Dockerfile")
+    )
 
 
 # ----------------------------------------------------------------------------- git (read-only)
@@ -207,7 +298,7 @@ def run_opengrep(ctx: Ctx) -> ToolOutcome:
     extra = standards.augment_report(report, ctx.work, optin=optin, tracked=tracked_files(ctx.project))
     if extra:
         ctx.log(f"standards checks: {extra} finding(s) added to the Opengrep report")
-    return ToolOutcome("opengrep", "ok", report=report, scan_type="Semgrep JSON Report", test_title="opengrep")
+    return ToolOutcome("opengrep", "ok", report=report, scan_type=spec("opengrep").scan_type, test_title="opengrep")
 
 
 def run_eslint(ctx: Ctx) -> ToolOutcome:
@@ -235,7 +326,7 @@ def run_eslint(ctx: Ctx) -> ToolOutcome:
         return ToolOutcome("eslint", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
     counts = reports.split_eslint(raw, ctx.raw / "eslint.json", ctx.raw / "eslint-sonar.json")
     ctx.log(f"  eslint: {counts['security']} security and {counts['quality']} quality findings")
-    return ToolOutcome("eslint", "ok", report=ctx.raw / "eslint.json", scan_type="ESLint Scan", test_title="eslint", detail=dict(counts))
+    return ToolOutcome("eslint", "ok", report=ctx.raw / "eslint.json", scan_type=spec("eslint").scan_type, test_title="eslint", detail=dict(counts))
 
 
 GITLEAKS_CONFIG = "config/gitleaks.toml"
@@ -269,7 +360,7 @@ def run_gitleaks(ctx: Ctx) -> ToolOutcome:
     if not result.ok or not report.is_file():
         return ToolOutcome("gitleaks", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
     reports.normalize_gitleaks(report)
-    return ToolOutcome("gitleaks", "ok", report=report, scan_type="Gitleaks Scan", test_title="gitleaks")
+    return ToolOutcome("gitleaks", "ok", report=report, scan_type=spec("gitleaks").scan_type, test_title="gitleaks")
 
 
 TRIVY_SCANNERS = "vuln,misconfig"  # secrets stay with Gitleaks (history-aware); licence findings are not security rules
@@ -308,7 +399,7 @@ def run_trivy(ctx: Ctx) -> ToolOutcome:
     report = ctx.raw / "trivy.json"
     if not result.ok or not report.is_file():
         return ToolOutcome("trivy", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
-    return ToolOutcome("trivy", "ok", report=report, scan_type="Trivy Scan", test_title="trivy")
+    return ToolOutcome("trivy", "ok", report=report, scan_type=spec("trivy").scan_type, test_title="trivy")
 
 
 def _dotnet_targets(work: Path) -> list[str]:
@@ -355,7 +446,7 @@ def run_sonar(ctx: Ctx) -> list[ToolOutcome]:
             merged = ctx.raw / "dotnet-analyzers.sarif"
             reports.merge_sarif(sarif_files, merged)
             outcomes.append(
-                ToolOutcome("dotnet-analyzers", "ok", report=merged, scan_type="SARIF", test_title="dotnet-analyzers")
+                ToolOutcome("dotnet-analyzers", "ok", report=merged, scan_type=spec("dotnet-analyzers").scan_type, test_title="dotnet-analyzers")
             )
         else:
             outcomes.append(ToolOutcome("dotnet-analyzers", "failed", reason="build produced no SARIF logs"))
@@ -392,7 +483,7 @@ def run_sonar(ctx: Ctx) -> list[ToolOutcome]:
     report.write_text(json.dumps(export), encoding="utf-8")
     os.chmod(report, 0o600)
     outcomes.insert(
-        0, ToolOutcome("sonarqube", "ok", report=report, scan_type="SonarQube Scan", test_title="sonarqube")
+        0, ToolOutcome("sonarqube", "ok", report=report, scan_type=spec("sonarqube").scan_type, test_title="sonarqube")
     )
     return outcomes
 
@@ -427,4 +518,172 @@ def run_zap(ctx: Ctx) -> ToolOutcome:
     report = zap_dir / "zap.xml"
     if not report.is_file():
         return ToolOutcome("zap", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
-    return ToolOutcome("zap", "ok", report=report, scan_type="ZAP Scan", test_title="zap")
+    return ToolOutcome("zap", "ok", report=report, scan_type=spec("zap").scan_type, test_title="zap")
+
+
+# ----------------------------------------------------------------------------- second wave: secrets, SCA, IaC, SBOM
+# Each of these tools runs from its unmodified upstream image (docs/VERSIONS.md). Where a tool prints its report on
+# stdout, a two-line script inside the container sends it to /out instead, so findings never travel through the
+# captured output and the log.
+TRUFFLEHOG_SCRIPT = 'umask 077; exec /usr/bin/trufflehog "$@" > /out/trufflehog.jsonl'
+ZIZMOR_SCRIPT = 'umask 077; exec /usr/bin/zizmor "$@" > /out/zizmor.sarif'
+OSV_CONFIG = "config/osv-scanner.toml"
+HADOLINT_CONFIG = "config/hadolint.yaml"
+
+
+def trufflehog_command(*, is_git: bool, branch: str) -> list[str]:
+    """Same scope as Gitleaks: the history reachable from the branch in a git repository, the work copy otherwise.
+    Only results the provider confirmed are kept (`--results=verified`); that needs the network."""
+    source = ["git", "file:///repo", f"--branch={branch}"] if is_git else ["filesystem", "/repo"]
+    return ["-c", TRUFFLEHOG_SCRIPT, "sh", *source, "--results=verified", "--json", "--no-update", "--no-color"]
+
+
+def run_trufflehog(ctx: Ctx) -> ToolOutcome:
+    if offline():
+        return ToolOutcome("trufflehog", "skipped", reason="offline: verification needs the provider")
+    if ctx.is_git:
+        mounts = [(str(ctx.project), "/repo", "ro"), _out_mount(ctx)]
+        env = {"HOME": "/tmp", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
+    else:
+        mounts = [(str(ctx.work), "/repo", "ro"), _out_mount(ctx)]
+        env = {"HOME": "/tmp"}
+    result = ctx.compose.run_tool(
+        "trufflehog",
+        trufflehog_command(is_git=ctx.is_git, branch=ctx.branch),
+        entrypoint="sh",
+        mounts=mounts,
+        env=env,
+        log_path=ctx.raw / "trufflehog.log",
+    )
+    report = ctx.raw / "trufflehog.jsonl"
+    count = None
+    if report.is_file():  # scrub before anything else, also after a failed run: the file must never keep a secret value
+        try:
+            count = reports.normalize_trufflehog(report)
+        except ValueError:
+            report.unlink()
+    if not result.ok or count is None:
+        return ToolOutcome("trufflehog", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
+    return ToolOutcome("trufflehog", "ok", report=report, scan_type=spec("trufflehog").scan_type, test_title="trufflehog", detail={"verified": count})
+
+
+def osv_command() -> list[str]:
+    return [
+        "scan", "source", "-r",
+        "--config", "/config/osv-scanner.toml",
+        "--format", "json",
+        "--output-file", "/out/osv-scanner.json",
+        "--verbosity", "warn",
+        "/src",
+    ]
+
+
+def run_osv_scanner(ctx: Ctx) -> ToolOutcome:
+    if offline():
+        return ToolOutcome("osv-scanner", "skipped", reason="offline: OSV-Scanner queries api.osv.dev")
+    no_sources = "no lockfile or manifest in scope"
+    if not lockfiles(_scope_files(ctx)):
+        return ToolOutcome("osv-scanner", "skipped", reason=no_sources)
+    config = (str(ctx.paths.root / OSV_CONFIG), "/config/osv-scanner.toml", "ro")
+    result = ctx.compose.run_tool(
+        "osv-scanner",
+        osv_command(),
+        mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx), config],
+        env={"HOME": "/tmp"},
+        workdir="/src",
+        log_path=ctx.raw / "osv-scanner.log",
+    )
+    report = ctx.raw / "osv-scanner.json"
+    if result.returncode == 128 and "No package sources found" in result.output:
+        return ToolOutcome("osv-scanner", "skipped", reason=no_sources)
+    # Exit 1 means vulnerabilities were found: a normal result. Anything else without a report is a tool failure.
+    if result.returncode not in (0, 1) or not report.is_file():
+        return ToolOutcome("osv-scanner", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
+    reports.normalize_osv(report)
+    return ToolOutcome("osv-scanner", "ok", report=report, scan_type=spec("osv-scanner").scan_type, test_title="osv-scanner")
+
+
+def zizmor_command() -> list[str]:
+    """Offline audits only: no GitHub token reaches the container and the service has no network."""
+    return [
+        "-c", ZIZMOR_SCRIPT, "sh",
+        "--offline", "--no-config", "--no-ignores", "--no-exit-codes", "--no-progress",
+        "--format", "sarif",
+        "/src",
+    ]
+
+
+def run_zizmor(ctx: Ctx) -> ToolOutcome:
+    if not workflow_files(_scope_files(ctx)):
+        return ToolOutcome("zizmor", "skipped", reason="no .github/workflows in scope")
+    result = ctx.compose.run_tool(
+        "zizmor",
+        zizmor_command(),
+        entrypoint="sh",
+        mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx)],
+        env={"HOME": "/tmp"},
+        workdir="/src",
+        log_path=ctx.raw / "zizmor.log",
+    )
+    report = ctx.raw / "zizmor.sarif"
+    if not result.ok or not report.is_file():
+        return ToolOutcome("zizmor", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
+    return ToolOutcome("zizmor", "ok", report=report, scan_type=spec("zizmor").scan_type, test_title="zizmor")
+
+
+def hadolint_command(files: list[str]) -> list[str]:
+    return [
+        "/bin/hadolint",
+        "--config", "/config/hadolint.yaml",
+        "--format", "json",
+        "--no-fail",
+        "--disable-ignore-pragma",
+        "--no-color",
+        "--output", "/out/hadolint.json",
+        *files,
+    ]
+
+
+def run_hadolint(ctx: Ctx) -> ToolOutcome:
+    files = dockerfiles(_scope_files(ctx))
+    if not files:
+        return ToolOutcome("hadolint", "skipped", reason="no Dockerfile or Containerfile in scope")
+    config = (str(ctx.paths.root / HADOLINT_CONFIG), "/config/hadolint.yaml", "ro")
+    result = ctx.compose.run_tool(
+        "hadolint",
+        hadolint_command(files),
+        mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx), config],
+        env={"HOME": "/tmp"},
+        workdir="/src",
+        log_path=ctx.raw / "hadolint.log",
+    )
+    report = ctx.raw / "hadolint.json"
+    if not result.ok or not report.is_file():
+        return ToolOutcome("hadolint", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
+    if not report.read_text(encoding="utf-8").strip():  # DefectDojo refuses a zero-byte upload
+        report.write_text("[]\n", encoding="utf-8")
+    return ToolOutcome("hadolint", "ok", report=report, scan_type=spec("hadolint").scan_type, test_title="hadolint")
+
+
+SBOM_NAME = "syft-sbom.cdx.json"
+
+
+def syft_command(slug: str) -> list[str]:
+    return ["dir:/src", "--quiet", "--source-name", slug, "-o", f"cyclonedx-json=/out/{SBOM_NAME}"]
+
+
+def run_syft(ctx: Ctx) -> ToolOutcome:
+    """CycloneDX SBOM of the work copy. It is an artifact next to the raw outputs, not a DefectDojo import."""
+    result = ctx.compose.run_tool(
+        "syft",
+        syft_command(ctx.slug),
+        mounts=[(str(ctx.work), "/src", "ro"), _out_mount(ctx)],
+        env={"HOME": "/tmp", "SYFT_CHECK_FOR_APP_UPDATE": "false"},
+        workdir="/src",
+        log_path=ctx.raw / "syft.log",
+    )
+    sbom = ctx.raw / SBOM_NAME
+    if not result.ok or not sbom.is_file():
+        return ToolOutcome("syft", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
+    os.chmod(sbom, 0o600)
+    return ToolOutcome("syft", "ok", artifact=sbom)

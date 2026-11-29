@@ -72,10 +72,11 @@ only at what the current run introduced, so a second run over unchanged code kee
 | `project`, `branch` | string | project slug and branch label |
 | `run_id` | string | UTC timestamp `YYYYMMDDTHHMMSSZ`; names the run folder |
 | `engagement_url` | string or null | null when nothing was imported |
-| `tools[].name` | string | `opengrep`, `gitleaks`, `trivy`, `sonarqube`, `dotnet-analyzers`, `zap` |
+| `tools[].name` | string | `opengrep`, `gitleaks`, `trufflehog`, `trivy`, `osv-scanner`, `zizmor`, `hadolint`, `syft`, `eslint`, `sonarqube`, `dotnet-analyzers`, `zap` (see "Tools") |
 | `tools[].status` | string | `ok`, `failed` or `skipped` |
 | `tools[].findings` | integer | findings in the imported report |
 | `tools[].reason` | string, optional | present for `failed` and `skipped` |
+| `tools[].artifact` | string, optional | path of a file kept in the run folder and never imported: the Syft SBOM (CycloneDX JSON) |
 | `counts.new` | integer | active, non-duplicate findings first seen in this run's engagement |
 | `counts.open` | integer | open findings in the whole product |
 | `counts.closed` | integer | findings closed (mitigated) by this run because they are gone |
@@ -85,6 +86,36 @@ only at what the current run introduced, so a second run over unchanged code kee
 
 No credential value ever appears in the output: Gitleaks runs with `--redact`, and tokens are passed to the tools by
 environment variable only.
+
+## Tools
+
+One table in `labsec/tools.py` (`TOOLS`) lists every tool with its runner, category and DefectDojo scan type.
+
+| Tool | Category | Runs when | DefectDojo scan type |
+| --- | --- | --- | --- |
+| `opengrep` | sast | a language with rules is detected | Semgrep JSON Report |
+| `eslint` | sast | TypeScript or JavaScript is detected | ESLint Scan |
+| `dotnet-analyzers` | sast | C# is detected (comes out of the SonarQube step) | SARIF |
+| `gitleaks` | secrets | always (history of the branch) | Gitleaks Scan |
+| `trufflehog` | secrets | online; same scope as Gitleaks; only results the provider **verified** | Trufflehog Scan (verified is Critical) |
+| `trivy` | sca (also iac, container) | always | Trivy Scan |
+| `osv-scanner` | sca | online and the scope has a lockfile or manifest | OSV Scan |
+| `zizmor` | iac | the scope has `.github/workflows/*.yml`; offline audits only, no GitHub token | SARIF (its own test, `zizmor`) |
+| `hadolint` | iac | the scope has a `Dockerfile`, `*.Dockerfile` or `Containerfile` | Hadolint Dockerfile check |
+| `syft` | sbom | always; writes `syft-sbom.cdx.json` in the run's `raw/` folder, nothing is imported | none |
+| `sonarqube` | quality | always | SonarQube Scan |
+| `zap` | dast | `.appsec.yml` declares a target | ZAP Scan |
+
+A tool with nothing to look at is `skipped` with a reason (for example `no .github/workflows in scope`), never `failed`.
+`LABSEC_OFFLINE=1` skips TruffleHog (`offline: verification needs the provider`) and OSV-Scanner (`offline: OSV-Scanner
+queries api.osv.dev`); the other tools never contact the network. The gate requires TruffleHog and Syft when online,
+OSV-Scanner when online and the scope has a lockfile, Hadolint when the scope has a Dockerfile and zizmor when it has
+workflows; a skip for one of these reasons never fails the gate. Each tool imports into its own DefectDojo test, and
+DefectDojo closes old findings per test type, so one tool's import never closes another tool's findings. Existing
+products only gain new tests, and `labsec.summary/v1` only gains the optional `tools[].artifact` field.
+
+TruffleHog results are written to `raw/trufflehog.jsonl` without the credential value: `Raw` and `RawV2` are replaced by
+their SHA-256 and `StructuredData`, `SecretParts` and `ExtraData` are emptied before anything is imported or summarized.
 
 ## `labsec.doctor/v1` (`scan --doctor --json`)
 
@@ -131,7 +162,8 @@ the project:
   What the repository's own `.gitignore` hides is never copied: linked worktrees under `.worktrees/`, local SDKs such as
   `.toolchain/`, package caches, build output. Untracked nested repositories and submodule checkouts are skipped too.
 - **Outside git**: every file except the built-in directories (`.git`, `node_modules`, `bin`, `obj`, `dist`, `.angular`).
-- **Gitleaks** is unchanged: it scans the history of the branch (`git` mode) or, outside git, the work copy.
+- **Gitleaks** is unchanged: it scans the history of the branch (`git` mode) or, outside git, the work copy. **TruffleHog**
+  uses the same scope.
 
 On top of that, files are left out in three layers; each one is counted under its own reason in the run summary:
 

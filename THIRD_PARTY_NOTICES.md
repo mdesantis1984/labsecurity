@@ -36,6 +36,11 @@ against the pinned version, the others are the upstream project's general licens
 | Opengrep engine * | v2.1.0 | LGPL-2.1 | GitHub release binary, checksum-pinned |
 | Gitleaks * | v8.30.1 | MIT | `zricethezav/gitleaks` image |
 | Trivy * | 0.76.2 | Apache-2.0 | `aquasec/trivy` image |
+| TruffleHog | 3.100.1 | **AGPL-3.0** | `trufflesecurity/trufflehog` image |
+| OSV-Scanner | v2.7.1 | Apache-2.0 | `ghcr.io/google/osv-scanner` image |
+| zizmor | 1.33.1 | MIT | `ghcr.io/zizmorcore/zizmor` image |
+| Hadolint | v2.15.1 | **GPL-3.0** | `hadolint/hadolint` image |
+| Syft | v1.57.2 | Apache-2.0 | `anchore/syft` image |
 | OWASP ZAP * and the beta rule add-ons * | 2.17.1; pscanrulesBeta v50, ascanrulesBeta v67 | Apache-2.0 | `zaproxy/zap-stable` image; zap-extensions releases, checksum-pinned |
 | SonarQube Community Build * | 26.11.0.134175 | LGPL-3.0 | `sonarqube` image |
 | sonar-scanner CLI | 12.5.0.4351_8.5.0 | LGPL-3.0 | `sonarsource/sonar-scanner-cli` image |
@@ -50,6 +55,11 @@ against the pinned version, the others are the upstream project's general licens
 | Requests | see `uv.lock` | Apache-2.0 | PyPI, installed by `uv` on your machine |
 | pytest (development only) | see `uv.lock` | MIT | PyPI, installed by `uv` on your machine |
 | GitHub Actions `actions/checkout`, `actions/setup-node`, `astral-sh/setup-uv` (CI only) | pinned by commit in `.github/workflows/ci.yml` | MIT | GitHub, used only by the hosted CI |
+
+TruffleHog (AGPL-3.0) and Hadolint (GPL-3.0) are copyleft. LabSecurity runs them **only as the unmodified upstream images**,
+pulled by digest from their publishers: it does not patch, rebuild, repackage, link or redistribute them, and it exchanges
+data with them only through command-line arguments, mounted files and their output files. Do not build an image on top of
+either one or push them to a registry. Licenses read from the GitHub license API on 2026-11-29 (not re-verified per version).
 
 ## Analyzers and rule packs downloaded at build time
 

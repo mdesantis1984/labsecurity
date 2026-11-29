@@ -28,6 +28,8 @@ def build_summary(*, project, branch, run_id, engagement_url, tools, counts, blo
         entry = {"name": tool["name"], "status": tool["status"], "findings": int(tool.get("findings", 0))}
         if tool.get("reason"):
             entry["reason"] = _clean(tool["reason"])
+        if tool.get("artifact"):  # additive: a file kept in the run folder (the Syft SBOM), never imported
+            entry["artifact"] = _clean(tool["artifact"])
         clean_tools.append(entry)
     blocking = counts.get("blocking", {})
     summary = {

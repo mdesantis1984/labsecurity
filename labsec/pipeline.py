@@ -137,14 +137,7 @@ def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, 
         return _failure(slug, branch, run_id, [f"work copy: {redact(str(exc), known)}"], as_json, sink=sink)
 
     outcomes: list[tools.ToolOutcome] = []
-    for name, runner in (
-        ("opengrep", tools.run_opengrep),
-        ("gitleaks", tools.run_gitleaks),
-        ("trivy", tools.run_trivy),
-        ("eslint", tools.run_eslint),  # before SonarQube: its report is imported there as external issues
-        ("sonarqube", tools.run_sonar),
-        ("zap", tools.run_zap),
-    ):
+    for name, runner in tools.runners():
         _log(f"running {name}")
         try:
             result = runner(ctx)
@@ -203,6 +196,8 @@ def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, 
         row = {"name": outcome.name, "status": outcome.status, "findings": per_test.get(outcome.detail.get("test_id"), 0)}
         if outcome.reason:
             row["reason"] = outcome.reason
+        if outcome.artifact is not None:
+            row["artifact"] = str(outcome.artifact)
         tool_rows.append(row)
     summary = build_summary(
         project=slug,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -57,6 +58,51 @@ def normalize_gitleaks(path: Path) -> int:
             finding["File"] = relativize(finding["File"])
     _write_json(path, findings)
     return len(findings)
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def normalize_trufflehog(path: Path) -> int:
+    """Rewrite a TruffleHog JSON-lines report so it holds no secret value; return the number of results.
+
+    `Raw` and `RawV2` become their SHA-256 (DefectDojo only hashes them to tell secrets apart, so a one-way digest keeps
+    the identity of each finding); `StructuredData`, `SecretParts` and `ExtraData` can carry credential parts or personal
+    data and are emptied. `Redacted` is TruffleHog's own masked form and stays. An empty report becomes `{}`:
+    DefectDojo refuses a zero-byte upload, and its parser reads `{}` as "no findings".
+    """
+    lines = []
+    for text in path.read_text(encoding="utf-8").splitlines():
+        if not text.strip():
+            continue
+        item = json.loads(text)
+        for key in ("Raw", "RawV2"):
+            if item.get(key):
+                item[key] = _digest(str(item[key]))
+        for key in ("StructuredData", "SecretParts", "ExtraData"):
+            if key in item:
+                item[key] = {}
+        for source in ((item.get("SourceMetadata") or {}).get("Data") or {}).values():
+            if isinstance(source, dict) and isinstance(source.get("file"), str):
+                source["file"] = relativize(source["file"])
+        lines.append(json.dumps(item))
+    path.write_text("\n".join(lines) + "\n" if lines else "{}\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+    return len(lines)
+
+
+def normalize_osv(path: Path) -> int:
+    """Make the lockfile paths of an OSV-Scanner report relative to the project root; return the package count."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    packages = 0
+    for result in data.get("results", []):
+        source = result.get("source") or {}
+        if isinstance(source.get("path"), str):
+            source["path"] = relativize(source["path"])
+        packages += len(result.get("packages", []))
+    _write_json(path, data)
+    return packages
 
 
 def sarif_level(rule_id: str) -> str:

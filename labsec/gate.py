@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 
-from labsec import pipeline, report
+from labsec import pipeline, report, scope as scope_mod, tools as tools_mod
 from labsec.appsec import AppSecError, load_appsec
 from labsec.config import Paths, read_vars, secret_values
 from labsec.docker import Compose
@@ -22,6 +22,8 @@ from labsec.summary import EXIT_BLOCKING, EXIT_FAILURE, EXIT_OK, blocking_total
 SCHEMA = "labsec.gate/v1"
 EXIT_USAGE = 1
 # Always required. dotnet-analyzers joins when the project has C#; zap joins when .appsec.yml declares a target.
+# Online, trufflehog and syft join, and osv-scanner too when the scope has a lockfile; hadolint joins when the scope has
+# a Dockerfile and zizmor when it has GitHub workflows. A tool skipped for a reason like these never fails the gate.
 REQUIRED_TOOLS = ("opengrep", "gitleaks", "trivy", "sonarqube")
 
 
@@ -43,7 +45,17 @@ def ensure_lab(paths: Paths, check_fn=run_checks, up_fn=None, log=None) -> tuple
     return not failing, problems, True
 
 
-def evaluate(summary: dict, scan_code: int, *, csharp: bool, zap_declared: bool) -> tuple[int, list[str]]:
+def evaluate(
+    summary: dict,
+    scan_code: int,
+    *,
+    csharp: bool,
+    zap_declared: bool,
+    dockerfiles: bool = False,
+    workflows: bool = False,
+    lockfiles: bool = False,
+    offline: bool = False,
+) -> tuple[int, list[str]]:
     """Gate verdict from one lap: (exit code, problems). Findings alone give 2; any tool/lab problem gives 3."""
     problems: list[str] = []
     tools = {t["name"]: t for t in summary["tools"]}
@@ -52,6 +64,14 @@ def evaluate(summary: dict, scan_code: int, *, csharp: bool, zap_declared: bool)
         required.append("dotnet-analyzers")
     if zap_declared:
         required.append("zap")
+    if not offline:
+        required += ["trufflehog", "syft"]
+        if lockfiles:
+            required.append("osv-scanner")
+    if dockerfiles:
+        required.append("hadolint")
+    if workflows:
+        required.append("zizmor")
     for name in required:
         tool = tools.get(name)
         if tool is None:
@@ -164,6 +184,16 @@ def run_gate(
                                  problems=["the lap produced no summary"], summary=None, started=started))
     summary = captured[0]
     csharp = bool(detect_languages(project, appsec.exclude).get("csharp"))
-    code, problems = evaluate(summary, scan_code, csharp=csharp, zap_declared=appsec.zap is not None)
+    files = scope_mod.build_scope(project, appsec.exclude).files
+    code, problems = evaluate(
+        summary,
+        scan_code,
+        csharp=csharp,
+        zap_declared=appsec.zap is not None,
+        dockerfiles=bool(tools_mod.dockerfiles(files)),
+        workflows=bool(tools_mod.workflow_files(files)),
+        lockfiles=bool(tools_mod.lockfiles(files)),
+        offline=tools_mod.offline(),
+    )
     return emit(build_result(project=summary["project"], branch=summary["branch"], code=code, problems=problems,
                              summary=summary, started=started))

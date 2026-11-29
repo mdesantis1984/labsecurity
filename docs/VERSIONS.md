@@ -21,6 +21,11 @@ notes of each change are listed under "Release notes read" below.
 | ZAP | `zaproxy/zap-stable` (base of `labsecurity/zap:2.17.1-r1`) | `2.17.1` **(new, security release)** | `sha256:d0fa70b1…f9437c` | 2026-11-29 | https://www.zaproxy.org/docs/desktop/releases/2.17.1/ |
 | Gitleaks | `zricethezav/gitleaks` | `v8.30.1` | `sha256:c00b6bd0…bb7f` | 2026-03-21 | https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1 |
 | Trivy | `aquasec/trivy` | `0.76.2` | `sha256:8f6bb947…768fb` | 2026-11-05 | https://github.com/aquasecurity/trivy/releases/tag/v0.76.2 |
+| TruffleHog | `trufflesecurity/trufflehog` | `3.100.1` **(new)** (the Docker Hub tag has no `v`; the GitHub release is `v3.100.1`) | `sha256:9c7a8325…386452` | 2026-11-23 | https://github.com/trufflesecurity/trufflehog/releases/tag/v3.100.1 |
+| OSV-Scanner | `ghcr.io/google/osv-scanner` | `v2.7.1` **(new)** | `sha256:a70ffffc…3e4cde` | 2026-11-09 | https://github.com/google/osv-scanner/releases/tag/v2.7.1 |
+| zizmor | `ghcr.io/zizmorcore/zizmor` | `1.33.1` **(new)** | `sha256:ecd3ffe6…a1c516` | 2026-11-22 | https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1 |
+| Hadolint | `hadolint/hadolint` | `v2.15.1` **(new)** | `sha256:32dac941…68a12d` | 2026-07-31 | https://github.com/hadolint/hadolint/releases/tag/v2.15.1 |
+| Syft | `anchore/syft` | `v1.57.2` **(new)** | `sha256:e97e20b6…fc4b2a` | 2026-11-16 | https://github.com/anchore/syft/releases/tag/v1.57.2 |
 | Node.js (ESLint image base) | `node` | `26-alpine` **(new; Node.js 26.13.1 LTS, npm 11.20.0, Alpine 3.24.4 when read)** | `sha256:6bd9ab43…10bffb5` | 2026-11-11 | https://hub.docker.com/_/node |
 | ESLint toolchain | npm packages in `docker/eslint/package-lock.json`: `eslint` 10.16.0 **(new)**, `@eslint/js` 10.0.1, `typescript-eslint` 8.74.0 **(new)**, `typescript` 6.0.3 (held), `angular-eslint` 22.8.0 **(new)**, `eslint-plugin-security` 4.2.1, `eslint-plugin-no-unsanitized` 4.1.5, `globals` 17.14.0 | see lockfile | npm integrity hashes in the lockfile (regenerated with `npm install --package-lock-only` inside the pinned `node:26-alpine` image; the lockfile also moved transitive packages such as `@angular-devkit/*` 22.3.0, `chalk` 6.0.1, `ora` 10.0.0, `magic-string` 1.4.5, `@eslint/config-array` 0.23.7) | - | https://www.npmjs.com/ |
 | Meziantou.Analyzer | NuGet | `3.0.343` **(new)** | SHA-256 `e0e09a25…5b5320` (the package SHA-512 equals the hash in the NuGet catalog) | 2026-11-29 | https://www.nuget.org/packages/Meziantou.Analyzer |
@@ -49,6 +54,11 @@ multi-platform indexes, so the same digest works on both CPUs). "Multi-arch" mea
 | `aquasec/trivy:0.76.2` | amd64, arm64 (+ ppc64le, s390x) | native |
 | `zricethezav/gitleaks:v8.30.1` | amd64, arm64 | native |
 | `zaproxy/zap-stable:2.17.1` (base of `labsecurity/zap`) | amd64, arm64 | native; the beta rule add-ons are `.zap` archives, architecture independent |
+| `trufflesecurity/trufflehog:3.100.1` | amd64, arm64 (Docker manifest list; amd64 `1137fe45…`, arm64 `8ebe5f2f…`) | native |
+| `google/osv-scanner:v2.7.1` | amd64, arm64 (+ 2 attestation manifests; amd64 `bc10cae8…`, arm64 `3653a92b…`) | native |
+| `zizmorcore/zizmor:1.33.1` | amd64, arm64 (+ 2 attestation manifests; amd64 `e308cf58…`, arm64 `d2ad79dd…`) | native |
+| `hadolint/hadolint:v2.15.1` | amd64, arm64 (+ 2 attestation manifests; amd64 `fdf19d02…`, arm64 `84179f01…`) | native |
+| `anchore/syft:v1.57.2` | amd64, arm64 (+ ppc64le, riscv64, s390x; amd64 `9c2563b5…`, arm64 `b4f44300…`) | native |
 | `mcr.microsoft.com/dotnet/sdk:10.0.404` (base of `labsecurity/dotnet-analyzers`) | amd64, arm64 (+ arm/v7) | native; the NuGet analyzers and `dotnet-sonarscanner` are architecture independent |
 | `node:26-alpine` (base of `labsecurity/eslint`) | amd64, arm64 (no s390x any more; 24-alpine had it) | native; `package-lock.json` has no CPU-specific package |
 | `alpine:3.24.4` (base of `labsecurity/opengrep` and the backup helper) | amd64, arm64 (+ 386, arm, ppc64le, riscv64, s390x) | native |
@@ -72,6 +82,24 @@ Silicon needs Rosetta enabled ("Use Rosetta for x86_64/amd64 emulation") for the
 - **SonarQube Community Build** officially supports PostgreSQL 15 to 18 (since Community Build 26.8):
   https://docs.sonarsource.com/sonarqube-community-build/server-installation/installing-the-database
 - Full digests are in `compose.yaml` and the Dockerfiles under `docker/`.
+- **Second-wave scanners (TruffleHog, OSV-Scanner, zizmor, Hadolint, Syft; read 2026-11-29).** Each image is pinned by the
+  multi-platform index digest read live from its registry and pulled with `docker pull`; every one was then run directly on the
+  test fixture. All five run unmodified, as upstream publishes them. GitHub tag commits at that date: trufflehog `v3.100.1` =
+  `4ef51f69ca63…`, osv-scanner `v2.7.1` = `7f97ec2cfa6a…`, zizmor `v1.33.1` = `0af0be985a4c…`, hadolint `v2.15.1` =
+  `2eece55955ce…`, syft `v1.57.2` = `a5c42f5af104…`.
+  - **Signatures.** None of the five images carries a Sigstore signature in its registry: `cosign verify` (cosign v3.0.2,
+    keyless, issuer `https://token.actions.githubusercontent.com`) found no signatures on any of them and `cosign tree` lists no
+    signature or attestation artifacts, so the pin by digest is the only integrity check on the images. What each project
+    publishes next to its release: **Syft** signs `syft_1.57.2_checksums.txt` and that signature **was verified** with
+    `cosign verify-blob` (identity `https://github.com/anchore/syft/.github/workflows/release.yaml@refs/heads/main`; it covers the
+    release archives, not the container image). **TruffleHog** publishes `checksums.txt` with a signature and a certificate:
+    **not verified** (the check was not completed). **OSV-Scanner** publishes SLSA provenance (`multiple.intoto.jsonl`): **not
+    verified**. **zizmor** and **Hadolint** publish no signature (Hadolint only a `checksums.sha256`).
+  - **Network use.** TruffleHog (verification sends a candidate credential to its provider) and OSV-Scanner (sends package names
+    and versions to `api.osv.dev`) keep the default Docker network; `LABSEC_OFFLINE=1` skips both. zizmor, Hadolint and Syft
+    run with `network_mode: none`; zizmor audits offline and never receives a GitHub token.
+  - **Licenses.** TruffleHog AGPL-3.0, Hadolint GPL-3.0, OSV-Scanner Apache-2.0, zizmor MIT, Syft Apache-2.0 (GitHub license
+    API). See `THIRD_PARTY_NOTICES.md`.
 - **Locally built images** (`docker compose --profile tools build`): `labsecurity/opengrep:2.1.0-r1`, `labsecurity/dotnet-analyzers:10.0.404-r3`
   (new digest of the SDK tag plus Meziantou.Analyzer 3.0.343), `labsecurity/eslint:10.16.0`, `labsecurity/zap:2.17.1-r1`. Licenses and what is downloaded versus shipped: `docs/RULES.md`.
 - **PostgreSQL 18.7 upgrade advisory.** Within 18.x no dump/restore is needed, but the release fixes several index-corruption
@@ -98,6 +126,7 @@ Newer versions that exist but are deliberately not pinned (checked 2026-11-29):
 
 ## Release notes read (2026-11-29)
 
+- TruffleHog 3.100.1: https://github.com/trufflesecurity/trufflehog/releases/tag/v3.100.1 ; OSV-Scanner v2.7.1: https://github.com/google/osv-scanner/releases/tag/v2.7.1 ; zizmor 1.33.1: https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1 ; Hadolint v2.15.1: https://github.com/hadolint/hadolint/releases/tag/v2.15.1 ; Syft v1.57.2: https://github.com/anchore/syft/releases/tag/v1.57.2 (new tools, nothing to compare against; the flags used are in `labsec/tools.py`)
 - DefectDojo 3.5.300: https://github.com/DefectDojo/django-DefectDojo/releases/tag/3.5.300 and https://docs.defectdojo.com/releases/os_upgrading/3.5.300/ (no breaking change)
 - sonar-scanner-cli 12.5.0.4351_8.5.0: https://github.com/SonarSource/sonar-scanner-cli-docker/releases/tag/12.5.0.4351_8.5.0 (JDK update, no breaking change; the `-D` properties used by `labsec/tools.py` are unchanged)
 - Opengrep v2.1.0: https://github.com/opengrep/opengrep/releases/tag/v2.1.0 (no change in the findings or native test results on the repo rules; see the report of this change)

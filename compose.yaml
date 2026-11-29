@@ -241,6 +241,32 @@ services:
     volumes:
       - ${LABSEC_CACHE_DIR:-${HOME}/.cache/labsecurity}/tool-cache/trivy:/cache
 
+  # The five scanners below run unmodified upstream images (TruffleHog is AGPL-3.0 and Hadolint GPL-3.0: see
+  # THIRD_PARTY_NOTICES.md). TruffleHog and OSV-Scanner keep the default network: they ask the provider to verify a
+  # secret and api.osv.dev for known vulnerabilities, and bin/scan skips both when LABSEC_OFFLINE=1.
+  trufflehog:
+    profiles: ["tools"]
+    image: docker.io/trufflesecurity/trufflehog:3.100.1@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452
+
+  osv-scanner:
+    profiles: ["tools"]
+    image: ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde
+
+  zizmor:
+    profiles: ["tools"]
+    image: ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+    network_mode: none
+
+  hadolint:
+    profiles: ["tools"]
+    image: docker.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
+    network_mode: none
+
+  syft:
+    profiles: ["tools"]
+    image: docker.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+    network_mode: none
+
   sonar-scanner:
     profiles: ["tools"]
     # Upstream publishes this image for linux/amd64 only: Apple Silicon and arm64 hosts run it through emulation.
