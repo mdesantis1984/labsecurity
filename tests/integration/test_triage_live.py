@@ -101,7 +101,7 @@ def test_triage_cycle_end_to_end(state, project, lab, tmp_path):
     untriaged = query(slug, "--new", "--untriaged")
     assert len(untriaged) == first["counts"]["new"]
     fp = next(f for f in untriaged if f["tool"] == "opengrep" and f["file"].endswith("app.component.ts"))
-    tp = next(f for f in untriaged if f["tool"] == "dotnet-analyzers")
+    tp = fixture_repo.sql_injection_finding(untriaged)  # the one finding that fix_sql_injection removes
     other = next(f for f in untriaged if f["tool"] == "trivy" and f["severity"] in ("High", "Critical"))
 
     # A reason without file:line is refused and nothing changes.
