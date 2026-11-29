@@ -95,6 +95,7 @@ MAX_QUOTE_HITS = 50  # occurrences of a quote inspected for a negation or an anc
 SENTENCE_WINDOW = 300  # characters either side of a quote searched for the end of its sentence
 # Words too common in findings and pages to show that a page is about THIS finding: never a --topic.
 TOPIC_STOPLIST = frozenset(
+    "dangerous danger harmful malicious sensitive untrusted trusted unsafely safely "
     "security secure vulnerability vulnerabilities vulnerable injection docker python container containers attack attacker attacks exploit "
     "exploits exploitable insecure unsafe warning warnings error errors finding findings issue issues code file files risk risks root user "
     "users shell command commands application applications software library libraries package packages dependency dependencies version "
@@ -230,10 +231,11 @@ class Entry:
 
 def _segments(path) -> list[str]:
     """The path segments of a URL as the denylist reads them: percent-decoded twice, lower-case, without `;params`, empty and `.` segments."""
-    text = unquote(unquote(str(path or "")))
+    text = unicodedata.normalize("NFKC", unquote(unquote(str(path or "")))).replace("\\", "/")
     found = []
     for raw in text.split("/"):
         segment = raw.split(";", 1)[0].strip().casefold()
+        segment = segment.rstrip(".") or segment  # "answers." is "answers"; "." and ".." stay what they are
         if segment not in ("", "."):
             found.append(segment)
     return found
@@ -282,7 +284,11 @@ class Allowlist:
         return None
 
     def denied_by(self, entry: Entry, path) -> str | None:
-        """The path rule that makes `path` user content on this entry's host, or None."""
+        """The path rule that makes `path` user content on this entry's host, or None. A path with a control character
+        (`%00` and friends) is refused outright: no official page needs one, and servers read it differently."""
+        decoded = unquote(unquote(str(path or "")))
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+            return "control character"
         segments = _segments(path)
         return next((rule for rule in (*self.deny_paths, *entry.deny) if _path_denied(segments, rule)), None)
 
@@ -375,8 +381,15 @@ _NEGATIONS = {
     "no longer": re.compile(r"\bno longer\b"),
     "n't": re.compile(r"n't\b"),
     "cannot": re.compile(r"\bcannot\b"),
+    "no": re.compile(r"\bno\b"),
+    "without": re.compile(r"\bwithout\b"),
+    "avoid": re.compile(r"\bavoid(?:s|ed|ing)?\b"),
+    "neither": re.compile(r"\bneither\b"),
+    "nor": re.compile(r"\bnor\b"),
 }
 _SENTENCE_END = re.compile(r"[.!?]\s")
+# Abbreviations whose dot does not end a sentence: masked before the sentence is cut, so "not safe, e.g. <quote>" stays one sentence.
+_ABBREVIATIONS = re.compile(r"\b(?:e\.g|i\.e|etc|vs|cf|approx|incl|resp|ca)\.(?=\s)")
 
 
 class PageTooComplex(RuntimeError):
@@ -469,11 +482,13 @@ def page_texts(markup: str) -> tuple[str, str]:
 def _negated(text: str, start: int, end: int, wanted: str) -> bool:
     """True when the sentence of the quote at text[start:end] holds a negation (not, never, no longer, n't, cannot) before OR after
     the quote, unless the quote itself already contains that negation word."""
-    lead = _SENTENCE_END.split(text[max(0, start - SENTENCE_WINDOW) : start])[-1]
-    after = text[end : end + SENTENCE_WINDOW]
+    masked = _ABBREVIATIONS.sub(lambda m: m.group(0).replace(".", "_"), text)
+    lead = _SENTENCE_END.split(masked[max(0, start - SENTENCE_WINDOW) : start])[-1]
+    after = masked[end : end + SENTENCE_WINDOW]
     stop = _SENTENCE_END.search(after)
     tail = after[: stop.start() + 1] if stop else after
-    return any((rx.search(lead) or rx.search(tail)) and not rx.search(wanted) for rx in _NEGATIONS.values())
+    # The lead and the tail lie outside the quote, so a negation there negates it even when the quote holds the same word.
+    return any(rx.search(lead) or rx.search(tail) for rx in _NEGATIONS.values())
 
 
 def _occurrences(text: str, wanted: str) -> list[int]:
@@ -664,7 +679,7 @@ def validate_topics(topics, finding: dict) -> list[str]:
     haystack = _fold(" ".join(str(finding.get(key) or "") for key in ("title", "description", "vuln_id_from_tool")))
     for raw in topics:
         term = " ".join(str(raw or "").split())
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", term) or len(term) < MIN_TOPIC:
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?", term) or len(term) < MIN_TOPIC:
             raise UsageError(f"--topic must be ONE word of at least {MIN_TOPIC} characters that names what the finding is about (got {term!r})")
         if term.casefold() in TOPIC_STOPLIST:
             raise UsageError(f"--topic {term!r} is too generic to show that a page is about this finding: name something more specific")

@@ -97,9 +97,9 @@ human** only when all of this holds; otherwise it is `proposed` (a person can st
    Internationalized (`xn--`) hosts are never official. **User content is refused even on an official host**: a global
    `deny_paths` list (`/answers/`, `/questions/`, `/playground`, `/message-id/`, `/list/`, `/lists/`, `/forum`, `/forums/`,
    `/community`, `/discussions`, `/r/`, `/u/`, `/user/`, `/users/`) and a per-entry one (blogs that take guest posts and wikis
-   anyone edits: `/blog/` on kubernetes.io, semgrep.dev and owasp.org, `/www-community/` on owasp.org, `/samples/` and
+   anyone edits: `/blog/` on kubernetes.io, semgrep.dev, owasp.org and openssf.org, `/www-community/`, `/www-chapter*` and `/www-project*` on owasp.org, Internet-Drafts (`/doc/draft*`, `/doc/html/draft*`) on datatracker.ietf.org, `/play` and `/profiles/` on developer.mozilla.org, `/samples/` and
    `/collections/` on learn.microsoft.com, `/about/news/` on postgresql.org, the playground, registry and organisation pages of
-   semgrep.dev) make a path `not_official` (matched on path segments, ignoring case, percent-encoding and dot segments), so
+   semgrep.dev) make a path `not_official` (matched on path segments, ignoring case, percent-encoding, Unicode compatibility forms, `\` as `/`, trailing dots and dot segments; a path with a control character such as `%00` is refused outright), so
    `learn.microsoft.com/en-us/answers/x`, `semgrep.dev/playground/s/x` and `www.postgresql.org/message-id/x` do not count.
    Forum, community and mailing-list hosts (`discuss.kubernetes.io`, `community.first.org`, `lists.postgresql.org`) are not on
    the list. A source not on the list is `not_official`: it is never fetched, it does not count and the claim is `proposed`.
@@ -107,7 +107,7 @@ human** only when all of this holds; otherwise it is `proposed` (a person can st
    [VERSIONS.md](VERSIONS.md)), never an option of the command.
    **Independence is counted by group, not by domain or by organisation**: `docs.python.org` and `peps.python.org` are the
    Python Software Foundation and count once; `docs.python.org` plus `docs.docker.com` are two. Mirrors of one registry share
-   a `group` in the file and count once: NVD, cve.org and MITRE (CVE/CWE) are the "CVE registry", and OSV and OpenSSF are
+   a `group` in the file and count once: NVD, cve.org and MITRE (CVE/CWE) are the "CVE registry", the RFC Editor and the IETF datatracker (the same RFCs) are one group, and OSV and OpenSSF are
    "OSV and OpenSSF" (they republish the same records). The group is recorded per source (`sources[].group`, `source_groups`).
 2. **Each source is about this finding, next to the quote.** The anchor must be inside the quoted text or within 500
    characters either side of it in the visible text (a mention in a footer or a menu does not count). Anchors: the finding's
@@ -130,9 +130,11 @@ human** only when all of this holds; otherwise it is `proposed` (a person can st
    case, entities and typographic quotes and dashes are ignored. Known limit: text hidden by a CSS class or
    stylesheet, `opacity:0` or off-screen positioning is not detected (only inline `style`, `hidden` and `aria-hidden` are).
    A negation anywhere in the same sentence as the quote, before or after it ("It is not true that <quote>", "<quote> ... is
-   not true", "never", "no longer", "cannot", "don't", "must not") says the opposite and is `negated`, unless the quote itself
-   already contains that negation word (a quote such as "do not use shell=True" still matches); the sentence ends at `.`, `!`
-   or `?` followed by a space, so a negation in another sentence is ignored. A quote
+   not true", "not", "never", "no", "no longer", "cannot", "n't", "without", "avoid", "neither", "nor") says the opposite and
+   is `negated`; a negation word inside the quote itself is part of what is quoted (a quote such as "do not use shell=True"
+   still matches). The sentence ends at `.`, `!` or `?` followed by a space, except after an abbreviation (`e.g.`, `i.e.`,
+   `etc.`, `vs.`, `cf.`), and at most 300 characters either side are read, so a negation in another sentence is ignored.
+   This is a word heuristic: it errs towards `negated`, which sends the claim to a human. A quote
    that can be read out of the source URL itself (path or query, URL-decoded) is `quote_in_url`: a page that echoes the request proves
    nothing. The same quote cited for two sources counts once (`duplicate_quote`).
 4. **Redirects stay inside the organisation.** Every hop (and the final URL) must be a host of the same allowlisted

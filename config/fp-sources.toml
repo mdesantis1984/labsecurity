@@ -46,7 +46,7 @@ hosts = ["docs.github.com", "securitylab.github.com"]
 org = "OWASP Foundation"
 hosts = ["owasp.org", "cheatsheetseries.owasp.org"]
 # /www-community/ is a wiki-like area anyone can edit by pull request; /blog/ takes guest posts. The Top 10, the cheat sheets and the project pages stay.
-deny_paths = ["/www-community/", "/blog/"]
+deny_paths = ["/www-community/", "/blog/", "/www-chapter", "/www-project"]
 
 [[source]]
 org = "The MITRE Corporation (CWE)"
@@ -80,6 +80,8 @@ hosts = ["osv.dev"]
 org = "Open Source Security Foundation"
 group = "OSV and OpenSSF"
 hosts = ["openssf.org"]
+# The blog takes posts from members and guests; the specifications and guides do not.
+deny_paths = ["/blog/"]
 
 [[source]]
 org = "Microsoft"
@@ -90,6 +92,8 @@ deny_paths = ["/samples/", "/collections/"]
 [[source]]
 org = "Mozilla"
 hosts = ["developer.mozilla.org"]
+# The playground and user profiles are user content.
+deny_paths = ["/play", "/profiles/"]
 
 [[source]]
 org = "OpenJS Foundation"
@@ -107,11 +111,15 @@ deny_paths = ["/blog/"]
 
 [[source]]
 org = "RFC Editor"
+group = "IETF and RFC Editor"
 hosts = ["rfc-editor.org", "www.rfc-editor.org"]
 
 [[source]]
 org = "IETF"
+# Publishes the same RFCs as the RFC Editor (one group). Internet-Drafts can be submitted by anyone: never a source.
+group = "IETF and RFC Editor"
 hosts = ["datatracker.ietf.org"]
+deny_paths = ["/doc/draft", "/doc/html/draft"]
 
 [[source]]
 org = "SonarSource"
