@@ -493,3 +493,13 @@ def test_a_source_result_without_a_group_counts_by_its_organisation():
     b = evidence.SourceResult("u2", "d2", "q2", "verified", org="B")
     assert evidence.assess_sources([a, b])[0] is True
     assert evidence.assess_sources([a, evidence.SourceResult("u3", "d3", "q3", "verified", org="A2", group="A")])[0] is False
+
+
+# ----------------------------------------------------------------------------- docs say what the file does
+def test_the_triage_doc_states_the_exact_host_and_entry_count_of_the_allowlist_file():
+    raw = tomllib.loads(TOML.read_text(encoding="utf-8"))
+    hosts = sum(len(e["hosts"]) for e in raw["source"])
+    text = " ".join((ROOT / "docs/TRIAGE.md").read_text(encoding="utf-8").split())
+    assert f"{hosts} hosts in {len(raw['source'])} entries" in text
+    for needle in ("exact name", "deny_paths", "500", "TOPIC_STOPLIST", "proxied", "CVE registry", "OSV and OpenSSF", "anywhere in the same sentence", "CSS class"):
+        assert needle in text, needle

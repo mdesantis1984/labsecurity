@@ -89,33 +89,60 @@ human** only when all of this holds; otherwise it is `proposed` (a person can st
 1. **At least two official sources from different organisations**, each given as a pair
    `--source <https url> --quote "<exact text>"` (repeat the pair; the i-th `--quote` belongs to the i-th `--source`; at most
    5 pairs, a quote is 20 to 400 characters). "Official" means the host is in the reviewed allowlist
-   [`config/fp-sources.toml`](../config/fp-sources.toml) (about 30 hosts of the Python, Docker, OWASP, MITRE, NIST, CISA,
-   GitHub, Microsoft, Mozilla, Kubernetes... documentation; the organisation is a field of every entry). A host matches
-   exactly or as a dot-boundary subdomain of an allowed host (`docs.python.org` yes, `evil-python.org` and
-   `docs.python.org.evil.com` no); internationalized (`xn--`) hosts are never official. A source not on the list is
-   `not_official`: it is never fetched, it does not count and the claim is `proposed`. **Extending the list is a reviewed pull
-   request** to that file (the same rule as the pinned images in [VERSIONS.md](VERSIONS.md)), never an option of the command.
-   **Independence is counted by organisation, not by domain**: `docs.python.org` and `peps.python.org` are the Python
-   Software Foundation and count once; `docs.python.org` plus `docs.docker.com` are two.
-2. **Each source is about this finding.** The page text must contain an *anchor* of the finding: its CWE id (`CWE-89`),
-   a CVE/GHSA id, its rule id, or a `--topic TERM` the agent supplies (4 or more characters, and it must itself appear in the
-   finding's title, description or rule id, case-insensitive, so it cannot be invented; up to 5). The anchors found are
-   recorded in the note and in the JSON (`anchors`, `sources[].anchors`); a page with no anchor is `no_anchor` and a finding
-   with no anchor at all cannot be settled by sources (the note says to add `--topic`).
+   [`config/fp-sources.toml`](../config/fp-sources.toml) (37 hosts in 26 entries: the Python, Docker, OWASP, MITRE, NIST, CISA,
+   GitHub, Microsoft, Mozilla, Kubernetes... documentation; the organisation is a field of every entry). **A host matches by its
+   exact name**: `docs.python.org` yes, `a.docs.python.org`, `evil-python.org` and `docs.python.org.evil.com` no, and
+   `www.cisa.gov` is a separate line from `cisa.gov`. An entry covers its subdomains only if it sets `subdomains = true` with a
+   comment saying why (only for an organisation where every subdomain is official documentation; no entry does today).
+   Internationalized (`xn--`) hosts are never official. **User content is refused even on an official host**: a global
+   `deny_paths` list (`/answers/`, `/questions/`, `/playground`, `/message-id/`, `/list/`, `/lists/`, `/forum`, `/forums/`,
+   `/community`, `/discussions`, `/r/`, `/u/`, `/user/`, `/users/`) and a per-entry one (blogs that take guest posts and wikis
+   anyone edits: `/blog/` on kubernetes.io, semgrep.dev and owasp.org, `/www-community/` on owasp.org, `/samples/` and
+   `/collections/` on learn.microsoft.com, `/about/news/` on postgresql.org, the playground, registry and organisation pages of
+   semgrep.dev) make a path `not_official` (matched on path segments, ignoring case, percent-encoding and dot segments), so
+   `learn.microsoft.com/en-us/answers/x`, `semgrep.dev/playground/s/x` and `www.postgresql.org/message-id/x` do not count.
+   Forum, community and mailing-list hosts (`discuss.kubernetes.io`, `community.first.org`, `lists.postgresql.org`) are not on
+   the list. A source not on the list is `not_official`: it is never fetched, it does not count and the claim is `proposed`.
+   **Extending the list is a reviewed pull request** to that file (the same rule as the pinned images in
+   [VERSIONS.md](VERSIONS.md)), never an option of the command.
+   **Independence is counted by group, not by domain or by organisation**: `docs.python.org` and `peps.python.org` are the
+   Python Software Foundation and count once; `docs.python.org` plus `docs.docker.com` are two. Mirrors of one registry share
+   a `group` in the file and count once: NVD, cve.org and MITRE (CVE/CWE) are the "CVE registry", and OSV and OpenSSF are
+   "OSV and OpenSSF" (they republish the same records). The group is recorded per source (`sources[].group`, `source_groups`).
+2. **Each source is about this finding, next to the quote.** The anchor must be inside the quoted text or within 500
+   characters either side of it in the visible text (a mention in a footer or a menu does not count). Anchors: the finding's
+   CWE id (`CWE-89`), its CVE/GHSA ids, its rule id (4 or more characters; a tool-internal id such as an opengrep rule path,
+   Sonar `S5443`, Trivy `DS-0002` or a zizmor audit name counts only if the page happens to contain it) and `--topic TERM`.
+   **If the finding has a CWE, CVE or GHSA id, at least one of those must be the anchor** and `--topic` is refused (a rule id
+   or a topic alone cannot anchor it). **Only a finding with none of them may use `--topic`**: one word of 6 or more
+   characters that is a *whole word* of the finding's title, description or rule id (`ecur` is refused for `security`), is not
+   a generic word (`security`, `vulnerability`, `injection`, `docker`, `python`, `container`, `shell`, `command`, `code`,
+   `file`, `user`, `root`... the stoplist is `TOPIC_STOPLIST` in `labsec/evidence.py`), and appears as a whole word near the
+   quote on each page; up to 5. The anchors found are recorded in the note and in the JSON (`anchors`, `sources[].anchors`);
+   a page with no anchor near its quote is `no_anchor`, and a finding with no anchor at all cannot be settled by sources (the
+   note says to add `--topic`). In practice a finding with a CWE needs sources that name that CWE (OWASP and MITRE CWE pages
+   do; a language manual usually does not), and then goes to a person.
 3. **The quote is really on the page, as a reader sees it.** LabSecurity fetches every source itself (`GET`, https only, port
    443, public addresses only, 4 MiB cap, text pages only) and the source must answer **2xx**. The page is parsed
    linearly with the standard HTML parser under a time budget (a page built to make the parser slow is `unreadable`).
    Ignored as text: elements marked `hidden`, `aria-hidden="true"`, inline `display:none`, `visibility:hidden`,
    `font-size:0`, and `<title>`, `<textarea>`, `<noscript>`, `<template>`, `<script>`, `<style>` and comments. Whitespace,
-   case, entities and typographic quotes and dashes are ignored. A quote that a negation ("not", "never", "no longer",
-   "isn't", "is not", "do not", "don't") immediately precedes in its sentence says the opposite and is `negated`. A quote
+   case, entities and typographic quotes and dashes are ignored. Known limit: text hidden by a CSS class or
+   stylesheet, `opacity:0` or off-screen positioning is not detected (only inline `style`, `hidden` and `aria-hidden` are).
+   A negation anywhere in the same sentence as the quote, before or after it ("It is not true that <quote>", "<quote> ... is
+   not true", "never", "no longer", "cannot", "don't", "must not") says the opposite and is `negated`, unless the quote itself
+   already contains that negation word (a quote such as "do not use shell=True" still matches); the sentence ends at `.`, `!`
+   or `?` followed by a space, so a negation in another sentence is ignored. A quote
    that can be read out of the source URL itself (path or query, URL-decoded) is `quote_in_url`: a page that echoes the request proves
    nothing. The same quote cited for two sources counts once (`duplicate_quote`).
 4. **Redirects stay inside the organisation.** Every hop (and the final URL) must be a host of the same allowlisted
    organisation on port 443, so `a.com` -> `b.com` -> `a.com` is `redirected`. The connection itself is checked too:
    the address the socket really connected to must be public (DNS rebinding), and every DNS answer of the host must be public.
-5. **The fetch is bounded**: the body is read in 8 KiB pieces under a 20 s deadline per source (a server that drips bytes
-   or never answers a read cannot hold it longer) and 90 s for all the sources of one claim; later sources are `unavailable`.
+5. **The fetch is bounded**: the whole request, status line and headers included, and the body (read in 8 KiB pieces) run
+   under a 20 s deadline per source (a server that drips headers or bytes, or never answers a read, cannot hold it longer) and
+   90 s for all the sources of one claim; later sources are `unavailable`. **With `LABSEC_EVIDENCE_PROXY` set the check of the
+   address the connection reached (DNS rebinding) cannot be done, so a source fetched through the proxy is `proxied` and never
+   counts toward auto-accept: a Critical/High claim stays `proposed`.**
 6. **Every supplied source verifies**, not just two of them: one source that is unreachable, answers 404, lacks its quote,
    is not official or is a hosting platform where anyone can publish makes the claim `proposed`.
 7. **The automatic checks are clean**: not in CISA KEV, EPSS below 0.1, OSV does not contradict the label, no verified
@@ -130,7 +157,7 @@ contradiction (OSV, a verified secret, a bad evidence URL) is `rejected` as befo
 (`inline_mitigations_already_exist`, `vulnerable_code_cannot_be_controlled_by_adversary`) accept a `--source` pair instead
 of it. For Medium, Low and Info the rules do not change: sources, when given, are fetched and recorded but never block the claim.
 
-**Two hosts of one owner are one organisation only if the allowlist says so** (`org` field). The `domain` shown next to
+**Two hosts of one owner are one organisation only if the allowlist says so** (`org` field; `group` for registry mirrors). The `domain` shown next to
 each source (`labsec.evidence.registrable_domain`) is informational: the host is lower-cased and reduced to its last two labels
 (three under a short list of country suffixes). If the allowlist cannot be read, every source is `not_official` and every
 Critical/High claim is `proposed` (fail closed).
@@ -154,8 +181,8 @@ Exit 0 of `mark-fp` does **not** mean "marked": read `outcome`. Only `accepted` 
 
 The note records the label, the reason, the evidence URL, each check with its result and source, the actor
 (`LABSEC_ACTOR`, default `agent`), the OS user, the UTC date and a **review date** (+90 days). With sources it also records, for each one, its URL,
-the quoted text, the fetch status (`verified`, `not_official`, `quote_in_url`, `duplicate_quote`, `negated`, `no_anchor`, `quote_missing`, `http_error`, `unreachable`, `refused`, `redirected`, `unreadable` or `unavailable`), HTTP status and the anchor found, then the set of
-domains, the organisations and the anchors; an auto-accepted claim says `AUTO-ACCEPTED without a human` and ends with the `labsec unmark-fp <id>` revert hint.
+the quoted text, the fetch status (`verified`, `not_official`, `quote_in_url`, `duplicate_quote`, `negated`, `no_anchor`, `quote_missing`, `proxied`, `http_error`, `unreachable`, `refused`, `redirected`, `unreadable` or `unavailable`), HTTP status and the anchor found, then the set of
+domains, the organisations (and their independence groups) and the anchors; an auto-accepted claim says `AUTO-ACCEPTED without a human` and ends with the `labsec unmark-fp <id>` revert hint.
 
 ### `approve-fp`, `reject-fp`, `fp-review`
 
@@ -167,7 +194,7 @@ domains, the organisations and the anchors; an auto-accepted claim says `AUTO-AC
 
 - `LABSEC_OFFLINE=1`: no network check is made and every one (and every source fetch) is `unavailable`, so every Critical/High claim is only proposed. It also skips TruffleHog and OSV-Scanner in a lap, and does **not** cover Trivy's database download.
 - KEV, EPSS and OSV answers are cached under `<data root>/evidence/` (files mode 600) for 24 h. If a refresh fails, the last good copy (up to 7 days old) is used and the note says so; an invalid answer never replaces a good cache.
-- The HTTP client ignores proxy environment variables (set `LABSEC_EVIDENCE_PROXY` to use one), has timeouts, retries twice and caps the size of answers. The User-Agent is generic (`labsecurity-evidence/<version>`).
+- The HTTP client ignores proxy environment variables (set `LABSEC_EVIDENCE_PROXY` to use one: then sources are `proxied` and cannot auto-accept a Critical/High, see above), has timeouts, retries twice and caps the size of answers. The User-Agent is generic (`labsecurity-evidence/<version>`).
 - **Only public identifiers leave the machine**: CVE/GHSA ids found in the finding's ids, rule, title and description (to CISA, FIRST and OSV; only the matched ids are used, never the rest of the text) the evidence URL the caller typed and the `--source` URLs being fetched, only if their host is in `config/fp-sources.toml` (the quote and the `--topic` terms are only compared locally). Never code, file paths, project names, component names or versions (`tests/unit/test_evidence.py::test_only_public_identifiers_and_the_evidence_url_leave_the_machine`).
 - TruffleHog only reports **verified** findings in LabSecurity (`--results=verified`), and verification means the detector tries the credential against the provider (for example a call to AWS). That is a known property of the scanner, not of `mark-fp`; the `trufflehog` check itself only asks DefectDojo.
 

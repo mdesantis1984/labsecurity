@@ -33,11 +33,14 @@ Query and triage commands read the DefectDojo API only. Failures with `--json` p
 Exit codes: `gate` as below (0 PASS, 1 cannot start, 2 findings, 3 lab/tool failure); `findings`, `report`, `mark*`, `approve-fp`, `reject-fp`, `fp-review`, `tasks`: 0 ok,
 1 usage or invalid input (for `mark-fp`, also a missing or unknown `--justification`), 3 lab or DefectDojo failure; `verify-closed` and `tasks --close`: 2 when a finding is not mitigated; `mark-fp`: 2 when the evidence checks reject the claim.
 `mark-fp --source URL --quote TEXT` (repeatable, in pairs): a Critical/High (or unknown-severity) false positive is accepted
-without a human only with at least two sources from different ORGANISATIONS of the official allowlist
-`config/fp-sources.toml`, each fetched over https (port 443) with a 2xx answer, showing its quote as a reader sees it (not
-hidden, not negated, not echoed by the URL, not the same quote twice) and mentioning an anchor of the finding (its CWE, CVE/GHSA
-or rule id, or a `--topic TERM` of 4+ characters that appears in the finding's title, description or rule id), and clean
-automatic checks; otherwise it is `proposed`. Evidence-based, not a security boundary. `--evidence-url` keeps working. See
+without a human only with at least two sources from different independence groups (docs.python.org and peps.python.org are one;
+NVD, cve.org and MITRE are one; OSV and OpenSSF are one) of the official allowlist `config/fp-sources.toml` (exact hosts, no
+forums, Q&A, playgrounds or mailing lists), each fetched over https (port 443, not through `LABSEC_EVIDENCE_PROXY`) with a 2xx
+answer, showing its quote as a reader sees it (not hidden, not negated anywhere in its sentence, not echoed by the URL, not
+the same quote twice) and mentioning an anchor of the finding within 500 characters of the quote: its CWE or CVE/GHSA id (one
+of them is required when the finding has any; a rule id counts only if it appears) or, only for a finding with none of those,
+`--topic TERM` (one whole word of the finding's title, description or rule id, 6+ characters, not a generic word such as
+`security` or `docker`), and clean automatic checks; otherwise it is `proposed`. Evidence-based, not a security boundary. `--evidence-url` keeps working. See
 [TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-two-independent-official-sources).
 Nothing in LabSecurity sets `risk_accepted`: accepting a risk is a human decision.
 

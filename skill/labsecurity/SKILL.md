@@ -51,7 +51,11 @@ The first start downloads images and takes a few minutes. DefectDojo is at `http
    official documentation, from different organisations (only hosts of `config/fp-sources.toml` count; `docs.python.org` and
    `peps.python.org` are one), each with the exact sentence that backs the claim
    (`--source <https url> --quote "<exact text>"`; LabSecurity fetches them again and checks the quote). Each page must
-   mention the finding's CWE/CVE/rule id; if the finding has none, add `--topic <a word of its title, description or rule id>`.
+   mention the finding's CWE or CVE/GHSA id within 500 characters of the quote (a rule id counts only if the finding has no
+   CWE/CVE/GHSA); if the finding has none of them, add `--topic <one specific word of its title, description or rule id>` (6+
+   characters, a whole word, not a generic one such as `security`, `docker` or `command`; refused when the finding has a CWE/CVE/GHSA).
+   Hosts match exactly, forums, Q&A, playgrounds and mailing-list pages never count, and NVD/cve.org/MITRE (or OSV/OpenSSF) are
+   one source, not two. If LABSEC_EVIDENCE_PROXY is set, Critical/High claims stay `proposed`.
    Never invent a quote, never cite a page you did not read (a quote hidden in the page, negated, or echoed by the URL does not count),
    never use a blog or a free hosting platform, never ask to add a host to the allowlist from here (it is a reviewed pull request), and never fake a terminal or
    look for another way to approve or accept: if the command answers `proposed` or `rejected`, that is the answer.

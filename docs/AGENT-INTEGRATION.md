@@ -36,7 +36,7 @@ writes nothing to it.
   vulnerable_code_cannot_be_controlled_by_adversary and inline_mitigations_already_exist also need `--evidence-url https://...`. The answer is `accepted` (done), `proposed` or `rejected`
   (exit 2, nothing written; read which check failed and do not argue with it). A Critical or High claim is accepted
   only with at least two `--source <https url> --quote "<exact text>"` pairs from official documentation (hosts of `config/fp-sources.toml`) of different
-  organisations, which you fetched and read first, each page mentioning the finding's CWE/CVE/rule id or a `--topic <word of the finding>` (LabSecurity fetches them again and checks the quote); you decide only
+  organisations, which you fetched and read first, each page mentioning the finding's CWE/CVE/GHSA id next to the quote (a rule id counts only if there is no CWE/CVE/GHSA, and `--topic <one specific word of the finding>` only for a finding with none of them) (LabSecurity fetches them again and checks the quote); you decide only
   through this command and never fake a terminal. When it stays `proposed`: stop there and tell the human to run `labsec approve-fp <id>` in a terminal. Never run `approve-fp`
   yourself, never look for a way around it, and never try again with another label to get past a rejection. To withdraw a
   proposal use `labsec reject-fp <id> --note "<why>"`.

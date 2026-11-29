@@ -111,9 +111,10 @@ Silicon needs Rosetta enabled ("Use Rosetta for x86_64/amd64 emulation") for the
 ## Data pins (not images)
 
 - **`config/fp-sources.toml`** is the allowlist of official documentation hosts that `labsec mark-fp --source` accepts (each entry
-  names its organisation; independence of sources is counted by organisation). It is reviewed data, not configuration: adding or
-  removing a host is a pull request, and a host must be a documentation site the organisation itself publishes, never a place
-  where anyone can post. See [TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-two-independent-official-sources).
+  names its organisation and, for mirrors of one registry, a `group`; independence of sources is counted by group). Hosts match by
+  exact name, and user-content paths are denied (`deny_paths`). It is reviewed data, not configuration: adding or removing a host
+  is a pull request, and a host must be a documentation site the organisation itself publishes, never a place where anyone can
+  post (no forums, Q&A, mailing lists or playgrounds). See [TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-two-independent-official-sources).
 
 ## Held back
 
