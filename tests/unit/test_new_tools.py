@@ -673,3 +673,47 @@ def test_summary_tool_rows_carry_the_sbom_path_only_when_there_is_one():
     assert summary["schema"] == "labsec.summary/v1"
     assert summary["tools"][0]["artifact"] == "/runs/demo/1/raw/syft-sbom.cdx.json"
     assert summary["tools"][1] == {"name": "trivy", "status": "ok", "findings": 2}
+
+
+# ----------------------------------------------------------------------------- linked git worktrees
+def make_worktree(tmp_path):
+    """A linked worktree like `git worktree add` makes: `.git` is a file that points into the main repository."""
+    common = tmp_path / "main" / ".git"
+    gitdir = common / "worktrees" / "feature"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n")
+    project = tmp_path / "proj"
+    (project / ".git").rmdir()
+    (project / ".git").write_text(f"gitdir: {gitdir}\n")
+    return common.resolve()
+
+
+def test_a_normal_repository_needs_no_extra_git_mount(tmp_path):
+    ctx = make_ctx(tmp_path)
+    assert tools.git_metadata_mounts(ctx.project) == []
+
+
+def test_a_linked_worktree_mounts_the_main_git_directory_read_only_at_its_own_path(tmp_path):
+    ctx = make_ctx(tmp_path)
+    common = make_worktree(tmp_path)
+    assert tools.git_metadata_mounts(ctx.project) == [(str(common), str(common), "ro")]
+
+
+def test_a_broken_git_file_adds_no_mount(tmp_path):
+    ctx = make_ctx(tmp_path)
+    (ctx.project / ".git").rmdir()
+    (ctx.project / ".git").write_text("not a gitdir line\n")
+    assert tools.git_metadata_mounts(ctx.project) == []
+
+
+def test_trufflehog_and_gitleaks_can_read_a_linked_worktree(tmp_path, monkeypatch):
+    monkeypatch.delenv("LABSEC_OFFLINE", raising=False)
+    ctx = make_ctx(tmp_path)
+    common = make_worktree(tmp_path)
+    ctx.compose.write = lambda: (ctx.raw / "trufflehog.jsonl").write_text("")
+    tools.run_trufflehog(ctx)
+    ctx.compose.write = lambda: (ctx.raw / "gitleaks.json").write_text("[]")
+    tools.run_gitleaks(ctx)
+    for call in ctx.compose.calls:
+        assert (str(common), str(common), "ro") in call.mounts
+        assert (str(ctx.project), "/repo", "ro") in call.mounts

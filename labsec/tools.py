@@ -437,11 +437,35 @@ def run_eslint(ctx: Ctx) -> ToolOutcome:
 GITLEAKS_CONFIG = "config/gitleaks.toml"
 
 
+def git_metadata_mounts(project: Path) -> list[tuple[str, str, str]]:
+    """Extra read-only mount a linked git worktree needs. Its `.git` is a file (`gitdir: <path>`) that points into the
+    main repository's `.git/worktrees/<name>`; mounted alone at /repo it dangles and `git` fails. The main `.git` goes in
+    read-only at its own host path so that pointer resolves. A normal repository (`.git` is a directory) needs nothing."""
+    pointer = Path(project) / ".git"
+    if not pointer.is_file():
+        return []
+    try:
+        line = pointer.read_text(errors="replace").splitlines()[0]
+    except (OSError, IndexError):
+        return []
+    if not line.startswith("gitdir:"):
+        return []
+    gitdir = Path(line.split(":", 1)[1].strip())
+    if not gitdir.is_absolute():
+        gitdir = Path(project) / gitdir
+    try:
+        common = gitdir / (gitdir / "commondir").read_text().strip()
+        common = common.resolve(strict=True)
+    except (OSError, ValueError):
+        return []
+    return [(str(common), str(common), "ro")]
+
+
 def run_gitleaks(ctx: Ctx) -> ToolOutcome:
     # LabSecurity's own config (defaults + custom rules), explicit so a project's .gitleaks.toml cannot weaken it.
     config_mount = (str(ctx.paths.root / GITLEAKS_CONFIG), "/config/gitleaks.toml", "ro")
     if ctx.is_git:
-        mounts = [(str(ctx.project), "/repo", "ro"), _out_mount(ctx), config_mount]
+        mounts = [(str(ctx.project), "/repo", "ro"), _out_mount(ctx), config_mount, *git_metadata_mounts(ctx.project)]
         command = ["git", "/repo", f"--log-opts={ctx.branch}"]
         env = {"HOME": "/tmp", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
     else:
@@ -647,7 +671,7 @@ def run_trufflehog(ctx: Ctx) -> ToolOutcome:
     if offline():
         return ToolOutcome("trufflehog", "skipped", reason="offline: verification needs the provider")
     if ctx.is_git:
-        mounts = [(str(ctx.project), "/repo", "ro"), _out_mount(ctx)]
+        mounts = [(str(ctx.project), "/repo", "ro"), _out_mount(ctx), *git_metadata_mounts(ctx.project)]
         env = {"HOME": "/tmp", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
     else:
         mounts = [(str(ctx.work), "/repo", "ro"), _out_mount(ctx)]

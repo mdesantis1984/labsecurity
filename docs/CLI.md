@@ -225,7 +225,8 @@ the project:
   `.toolchain/`, package caches, build output. Untracked nested repositories and submodule checkouts are skipped too.
 - **Outside git**: every file except the built-in directories (`.git`, `node_modules`, `bin`, `obj`, `dist`, `.angular`).
 - **Gitleaks** is unchanged: it scans the history of the branch (`git` mode) or, outside git, the work copy. **TruffleHog**
-  uses the same scope.
+  uses the same scope. For a **linked worktree** (`git worktree add`), whose `.git` is a file pointing into the main
+  repository, both tools also get the main repository's `.git` mounted read-only at its own path, so the history can be read.
 
 On top of that, files are left out in three layers; each one is counted under its own reason in the run summary:
 
