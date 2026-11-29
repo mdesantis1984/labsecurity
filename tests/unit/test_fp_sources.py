@@ -359,6 +359,19 @@ def test_fp_review_lists_the_auto_accepted_critical_and_high_with_their_sources(
     assert "1 auto-accepted Critical/High" in text and f"#1 High" in text and PYTHON in text and DOCKER in text and "labsec unmark-fp 1" in text
 
 
+def test_a_proposed_then_auto_accepted_high_keeps_the_newest_note_when_defectdojo_lists_the_newest_first():
+    # Seen live: DefectDojo returns the notes newest first, so the older PROPOSED note must not hide the AUTO-ACCEPTED one.
+    d = lab()
+    assert mark(d, sources=None)["outcome"] == "proposed"
+    assert mark(d)["outcome"] == "accepted"
+    assert [n["id"] for n in d.notes(1)] == [2, 1]
+    record = triage.fp_record(d, 1)
+    assert record["auto_accepted"] is True and record["sources"] == [PYTHON, DOCKER]
+    assert record["justification"] == "rule_misfire" and record["review_by"] == "2027-02-27"
+    data = triage.fp_review(d)
+    assert [i["id"] for i in data["auto_accepted"]] == [1] and data["auto_accepted"][0]["sources"] == [PYTHON, DOCKER]
+
+
 def test_fp_review_lists_nothing_auto_accepted_for_a_human_approval():
     d = lab()
     mark(d, sources=None)

@@ -652,7 +652,9 @@ _NOTE_END = (" Evidence sources:", " Revert with:", " Next:")
 
 def _notes_of(dojo: DojoClient, finding_id: int) -> list[str]:
     try:
-        return [str(n.get("entry", "")) for n in dojo.notes(finding_id)]
+        # DefectDojo lists the newest note first; `_from_notes` wants them oldest first (it walks them backwards to find the newest).
+        notes = sorted(dojo.notes(finding_id), key=lambda n: n.get("id") if isinstance(n.get("id"), int) else 0)
+        return [str(n.get("entry", "")) for n in notes]
     except Exception:  # noqa: BLE001 - the report must still render without the notes
         return []
 

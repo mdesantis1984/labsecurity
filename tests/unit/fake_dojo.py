@@ -86,7 +86,8 @@ class FakeDojo(DojoClient):
                     note = {"id": len(self.notes_store.get(fid, [])) + 1, "entry": payload["entry"]}
                     self.notes_store.setdefault(fid, []).append(note)
                     return note
-                return {"notes": self.notes_store.get(fid, [])}
+                # Real DefectDojo lists the newest note first (observed live on the lab), whatever the order they were added in.
+                return {"notes": list(reversed(self.notes_store.get(fid, [])))}
             if method == "GET":
                 return dict(self.store[fid])
             if method == "PATCH":
