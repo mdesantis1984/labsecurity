@@ -108,6 +108,13 @@ Silicon needs Rosetta enabled ("Use Rosetta for x86_64/amd64 emulation") for the
 - **DefectDojo 3.5.300 upgrade note.** Migration `0312_alerts_bigint_id` widens alert IDs to 64 bits and takes an exclusive lock on
   the alerts table (about 6 s per million alerts): https://docs.defectdojo.com/releases/os_upgrading/3.5.300/ .
 
+## Data pins (not images)
+
+- **`config/fp-sources.toml`** is the allowlist of official documentation hosts that `labsec mark-fp --source` accepts (each entry
+  names its organisation; independence of sources is counted by organisation). It is reviewed data, not configuration: adding or
+  removing a host is a pull request, and a host must be a documentation site the organisation itself publishes, never a place
+  where anyone can post. See [TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-two-independent-official-sources).
+
 ## Held back
 
 Newer versions that exist but are deliberately not pinned (checked 2026-11-29):

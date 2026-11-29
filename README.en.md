@@ -58,8 +58,8 @@ full lap through `labsec gate` answers PASS before a pull request.
 Marking a false positive is a claim, not a verdict. `labsec mark-fp` needs one of eight OpenVEX-style justification labels
 and a `file:line` reason, then checks the claim against public data (CISA KEV, FIRST EPSS, OSV, and DefectDojo itself). The
 result is *accepted* (Medium, Low and Info with clean checks; Critical and High with clean checks **and** at least two
-`--source`/`--quote` pairs on different domains, for example the official Python and Docker documentation, which LabSecurity
-fetches and searches for the quoted text), *proposed* (a Critical or High without two verified sources, or any check
+`--source`/`--quote` pairs from different organisations of the reviewed official-sources allowlist `config/fp-sources.toml`, for example the Python and Docker documentation, which LabSecurity
+fetches and searches for the quoted text, visible, not negated and next to an anchor of the finding: CWE, CVE or `--topic`), *proposed* (a Critical or High without two verified official sources, or any check
 that cannot answer: KEV, a high EPSS, a source that fails, no network) or *rejected* (a check contradicts the claim). An
 auto-accepted Critical or High is recorded in DefectDojo with its sources, quotes and actor, listed by `labsec fp-review`
 and reverted with `labsec unmark-fp`. A proposal keeps blocking until a person runs

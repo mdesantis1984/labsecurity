@@ -58,8 +58,8 @@ y sólo la vuelta completa de `labsec gate` responde PASS antes de un pull reque
 Marcar un falso positivo es una afirmación, no un veredicto. `labsec mark-fp` exige una de ocho etiquetas de justificación
 al estilo OpenVEX y un motivo `archivo:línea`, y contrasta la afirmación con datos públicos (CISA KEV, FIRST EPSS, OSV y el
 propio DefectDojo). El resultado es *aceptado* (Medium, Low e Info con comprobaciones limpias; Critical y High con comprobaciones
-limpias **y** al menos dos pares `--source`/`--quote` de dominios distintos, por ejemplo la documentación oficial de Python
-y la de Docker, que LabSecurity descarga y en las que busca el texto citado), *propuesto* (un Critical o High sin dos fuentes
+limpias **y** al menos dos pares `--source`/`--quote` de organizaciones distintas de la lista de fuentes oficiales `config/fp-sources.toml` (revisada por pull request), por ejemplo la documentación de Python
+y la de Docker, que LabSecurity descarga y en las que busca el texto citado, visible, sin negación y junto a un identificador del hallazgo: CWE, CVE o `--topic`), *propuesto* (un Critical o High sin dos fuentes oficiales
 verificadas, o cualquier comprobación que no pueda responder: KEV, un EPSS alto, una fuente que falla, sin red) o *rechazado*
 (una comprobación contradice la afirmación). Un Critical o High aceptado automáticamente queda en DefectDojo con sus fuentes,
 las citas y el actor, `labsec fp-review` lo lista para auditarlo y `labsec unmark-fp` lo revierte. Una

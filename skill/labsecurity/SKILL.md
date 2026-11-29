@@ -48,9 +48,12 @@ The first start downloads images and takes a few minutes. DefectDojo is at `http
    for a way around it, and never retry a rejected claim with another label.
 3. A false positive needs a `--justification` label **and** a reason with `file:line`. No label, no reason, no claim.
    For a Critical or High you decide only through `mark-fp`, with **at least two sources you fetched yourself** from the
-   official documentation, on different domains, each with the exact sentence that backs the claim
-   (`--source <https url> --quote "<exact text>"`; LabSecurity fetches them again and checks the quote). Never invent a
-   quote, never cite a page you did not read, never use a blog or a free hosting platform, and never fake a terminal or
+   official documentation, from different organisations (only hosts of `config/fp-sources.toml` count; `docs.python.org` and
+   `peps.python.org` are one), each with the exact sentence that backs the claim
+   (`--source <https url> --quote "<exact text>"`; LabSecurity fetches them again and checks the quote). Each page must
+   mention the finding's CWE/CVE/rule id; if the finding has none, add `--topic <a word of its title, description or rule id>`.
+   Never invent a quote, never cite a page you did not read (a quote hidden in the page, negated, or echoed by the URL does not count),
+   never use a blog or a free hosting platform, never ask to add a host to the allowlist from here (it is a reviewed pull request), and never fake a terminal or
    look for another way to approve or accept: if the command answers `proposed` or `rejected`, that is the answer.
 4. Doubt is not a false positive: use `mark --to-confirm`, report it as "to confirm", and let it keep blocking.
 5. Never claim as a false positive a secret TruffleHog verified (it is live: report it, ask to rotate it) or a CVE in the
@@ -115,7 +118,7 @@ For each untriaged Critical/High (`labsec findings <project> --blocking --untria
 | Verdict | Action |
 | --- | --- |
 | True positive | `labsec mark <id> --true-positive [--note "..."]`, then a task (Workflow D) |
-| False positive | `labsec mark-fp <id> --justification <label> --reason "<file:line> - why it is not exploitable" [--evidence-url https://...] [--source https://... --quote "<exact text>"]...` |
+| False positive | `labsec mark-fp <id> --justification <label> --reason "<file:line> - why it is not exploitable" [--evidence-url https://...] [--source https://... --quote "<exact text>"]... [--topic TERM]...` |
 | Doubt | `labsec mark <id> --to-confirm`, report it as "to confirm", do not claim a false positive |
 
 Labels: `component_not_present`, `vulnerable_code_not_present`, `vulnerable_code_not_in_execute_path`,
@@ -128,7 +131,7 @@ answers one of three outcomes:
 
 | Outcome | Meaning | You do |
 | --- | --- | --- |
-| `accepted` | every check passed and, for Critical/High, `auto_accepted: true` (two sources on different domains fetched and containing their quotes); Medium/Low/Info need only the checks. The finding is closed as a false positive | list it in your report with its sources (`labsec unmark-fp <id>` reverts; `labsec fp-review` lists the auto-accepted ones for audit) |
+| `accepted` | every check passed and, for Critical/High, `auto_accepted: true` (two official sources of different organisations fetched, showing their quotes and mentioning the finding); Medium/Low/Info need only the checks. The finding is closed as a false positive | list it in your report with its sources (`labsec unmark-fp <id>` reverts; `labsec fp-review` lists the auto-accepted ones for audit) |
 | `proposed` | a Critical/High without two verified sources, or a check needs a human (KEV, high EPSS, no network); the finding keeps **blocking** | read `sources[]` and `reasons[]`: fix a source or its quote and run `mark-fp` again once; otherwise stop and tell the human to run `labsec approve-fp <id>` in a terminal; `labsec reject-fp <id> --note "..."` withdraws it |
 | `rejected` | a check contradicts the claim (exit 2); nothing is written | treat it as a true positive or "to confirm"; do not retry with another label |
 
