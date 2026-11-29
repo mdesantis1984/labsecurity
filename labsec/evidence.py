@@ -31,7 +31,7 @@ from datetime import datetime, timedelta, timezone
 from collections.abc import Sequence
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote_plus, urljoin, urlsplit
+from urllib.parse import unquote, unquote_plus, urljoin, urlsplit
 
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPSConnection
@@ -87,9 +87,24 @@ READ_CHUNK = 8 * 1024  # a page is read in small chunks so the deadline is check
 PARSE_BUDGET = 5.0  # seconds to turn one page into text; a page that needs more is unreadable, never guessed
 PARSE_CHUNK = 8 * 1024
 MAX_DEPTH = 10_000  # open elements; a page nested deeper than this is not a document
-MIN_TOPIC = 4
+MIN_TOPIC = 6  # a --topic is a whole word of at least this many characters
+MIN_RULE = 4  # a tool rule id (S5443, DS-0002, an opengrep rule path) shorter than this anchors nothing
+ANCHOR_WINDOW = 500  # characters either side of the quoted text in which an anchor must appear
 MAX_TOPICS = 5
-MAX_QUOTE_HITS = 50  # occurrences of a quote inspected for a negation
+MAX_QUOTE_HITS = 50  # occurrences of a quote inspected for a negation or an anchor
+SENTENCE_WINDOW = 300  # characters either side of a quote searched for the end of its sentence
+# Words too common in findings and pages to show that a page is about THIS finding: never a --topic.
+TOPIC_STOPLIST = frozenset(
+    "security secure vulnerability vulnerabilities vulnerable injection docker python container containers attack attacker attacks exploit "
+    "exploits exploitable insecure unsafe warning warnings error errors finding findings issue issues code file files risk risks root user "
+    "users shell command commands application applications software library libraries package packages dependency dependencies version "
+    "versions update updates upgrade default defaults configuration config secret secrets password passwords token tokens access "
+    "permission permissions input inputs output outputs string strings function functions method methods module modules network server "
+    "servers client clients request requests response responses important critical severity potential detected detection usage using "
+    "python3 javascript typescript golang nodejs linux windows github gitlab scanner scanning scanned weakness weaknesses "
+    "attribute attributes variable variables control controls"
+    .split()
+)
 FP_SOURCES_FILE = "config/fp-sources.toml"
 TEXT_TYPES = ("text/", "application/xhtml+xml", "application/xml", "application/json")
 
@@ -203,25 +218,94 @@ def _plain_host(host) -> str | None:
 
 
 @dataclass(frozen=True)
-class Allowlist:
-    """Official sources: (host, organisation) pairs. A host matches on the exact name or a suffix with a dot boundary."""
+class Entry:
+    """One listed host: its organisation, the group that counts it as one source, whether subdomains are covered, its denied paths."""
 
-    entries: tuple[tuple[str, str], ...] = ()
+    host: str
+    org: str
+    group: str
+    subdomains: bool = False
+    deny: tuple[str, ...] = ()
+
+
+def _segments(path) -> list[str]:
+    """The path segments of a URL as the denylist reads them: percent-decoded twice, lower-case, without `;params`, empty and `.` segments."""
+    text = unquote(unquote(str(path or "")))
+    found = []
+    for raw in text.split("/"):
+        segment = raw.split(";", 1)[0].strip().casefold()
+        if segment not in ("", "."):
+            found.append(segment)
+    return found
+
+
+def _path_denied(segments: list[str], rule: str) -> bool:
+    """A rule ending in `/` matches whole segments (`/r/`); one without it matches any segment starting with it (`/forum`)."""
+    parts = rule.strip("/").casefold().split("/")
+    whole = rule.endswith("/")
+    for i in range(len(segments) - len(parts) + 1):
+        window = segments[i : i + len(parts)]
+        if window[:-1] == parts[:-1] and (window[-1] == parts[-1] if whole else window[-1].startswith(parts[-1])):
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class Allowlist:
+    """Official sources. A host matches on its EXACT name (a subdomain only when its entry sets `subdomains`); a path with a
+    denied segment (the global list or the entry's own) is never official."""
+
+    entries: tuple[Entry, ...] = ()
+    deny_paths: tuple[str, ...] = ()
     error: str = ""
 
     @classmethod
-    def of(cls, mapping: dict, extra: Sequence[tuple[str, str]] = ()) -> "Allowlist":
-        pairs = [(host, org) for org, hosts in mapping.items() for host in hosts] + [(host, org) for org, host in extra]
-        return cls(tuple(pairs))
+    def of(cls, mapping: dict, extra: Sequence[tuple[str, str]] = (), *, subdomains: Sequence[str] = (), groups: dict | None = None,
+           deny: dict | None = None, deny_paths: Sequence[str] = ()) -> "Allowlist":
+        """`mapping` is {org: [hosts]}; `extra` more (org, host) pairs; `subdomains` the hosts that also cover their subdomains;
+        `groups` {org: group}; `deny` {org: [path rules]}; `deny_paths` the global path rules."""
+        groups, deny = groups or {}, deny or {}
+        pairs = [(org, host) for org, hosts in mapping.items() for host in hosts] + list(extra)
+        entries = tuple(Entry(host, org, groups.get(org, org), host in subdomains, tuple(deny.get(org, ()))) for org, host in pairs)
+        return cls(entries, tuple(deny_paths))
 
-    def org_of(self, host) -> str | None:
+    def lookup(self, host, path: str | None = None) -> Entry | None:
+        """The entry covering `host` (and `path`, when given), or None."""
         text = _plain_host(host)
         if text is None:
             return None
-        for entry_host, org in self.entries:
-            if text == entry_host or text.endswith("." + entry_host):
-                return org
+        for entry in self.entries:
+            if text == entry.host or (entry.subdomains and text.endswith("." + entry.host)):
+                if path is not None and self.denied_by(entry, path):
+                    return None
+                return entry
         return None
+
+    def denied_by(self, entry: Entry, path) -> str | None:
+        """The path rule that makes `path` user content on this entry's host, or None."""
+        segments = _segments(path)
+        return next((rule for rule in (*self.deny_paths, *entry.deny) if _path_denied(segments, rule)), None)
+
+    def org_of(self, host, path: str | None = None) -> str | None:
+        entry = self.lookup(host, path)
+        return entry.org if entry else None
+
+    def group_of(self, host, path: str | None = None) -> str | None:
+        entry = self.lookup(host, path)
+        return entry.group if entry else None
+
+    def org_of_url(self, url) -> str | None:
+        try:
+            parts = urlsplit(str(url))
+            return self.org_of(parts.hostname, parts.path)
+        except ValueError:
+            return None
+
+
+def _strings(value, what: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.startswith("/") and item.strip("/") for item in value):
+        raise ValueError(f"bad {what}")
+    return value
 
 
 def load_allowlist(path=None) -> Allowlist:
@@ -230,20 +314,25 @@ def load_allowlist(path=None) -> Allowlist:
     where = Path(path) if path else Paths.from_env().root / FP_SOURCES_FILE
     try:
         raw = tomllib.loads(where.read_text(encoding="utf-8"))
-        pairs = []
-        for entry in raw["source"]:
-            org = entry["org"]
-            hosts = entry["hosts"]
-            if not isinstance(org, str) or not org.strip() or not isinstance(hosts, list) or not hosts:
+        global_deny = _strings(raw.get("deny_paths", []), "deny_paths")
+        entries = []
+        for item in raw["source"]:
+            org = item["org"]
+            hosts = item["hosts"]
+            group = item.get("group", org)
+            wide = item.get("subdomains", False)
+            if (not isinstance(org, str) or not org.strip() or not isinstance(hosts, list) or not hosts or not isinstance(group, str)
+                    or not group.strip() or not isinstance(wide, bool)):
                 raise ValueError("bad entry")
+            deny = _strings(item.get("deny_paths", []), "deny_paths")
             for host in hosts:
                 clean = _plain_host(host) if isinstance(host, str) else None
                 if clean is None or clean != host:
                     raise ValueError(f"bad host {host!r}")
-                pairs.append((clean, org.strip()))
+                entries.append(Entry(clean, org.strip(), group.strip(), wide, tuple(deny)))
     except (OSError, ValueError, KeyError, TypeError) as exc:  # TOMLDecodeError is a ValueError
-        return Allowlist((), f"{FP_SOURCES_FILE} could not be read ({type(exc).__name__}): no source is official until it is fixed")
-    return Allowlist(tuple(pairs))
+        return Allowlist((), (), f"{FP_SOURCES_FILE} could not be read ({type(exc).__name__}): no source is official until it is fixed")
+    return Allowlist(tuple(entries), tuple(global_deny))
 
 
 def validate_sources(sources) -> list[tuple[str, str]]:
@@ -278,7 +367,15 @@ _INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
 _NEVER_SHOWN = frozenset({"script", "style", "noscript", "template", "title", "textarea"})
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _ZERO_SIZE = re.compile(r"0+(?:\.0+)?[a-z%]*")
-_NEGATION = re.compile(r"(?:\bnot|\bnever|\bno longer|n't|\bcannot)$")
+# The negations that turn a sentence around ("do not", "must not" and "should not" are all `not`), each kept apart so a quote that
+# already contains one (a rule such as "do not use shell=True") is not read as negated by its own words.
+_NEGATIONS = {
+    "not": re.compile(r"\bnot\b"),
+    "never": re.compile(r"\bnever\b"),
+    "no longer": re.compile(r"\bno longer\b"),
+    "n't": re.compile(r"n't\b"),
+    "cannot": re.compile(r"\bcannot\b"),
+}
 _SENTENCE_END = re.compile(r"[.!?]\s")
 
 
@@ -369,28 +466,34 @@ def page_texts(markup: str) -> tuple[str, str]:
     return _fold(" ".join(parser.pieces), unescape=False), _fold("".join(parser.pieces), unescape=False)
 
 
-def _negated(text: str, start: int) -> bool:
-    """True when the sentence puts not/never/no longer/n't/cannot right before the quote that begins at `start`."""
-    lead = _SENTENCE_END.split(text[max(0, start - 300) : start])[-1]
-    return bool(_NEGATION.search(lead.rstrip(" \"'(,:;-")))
+def _negated(text: str, start: int, end: int, wanted: str) -> bool:
+    """True when the sentence of the quote at text[start:end] holds a negation (not, never, no longer, n't, cannot) before OR after
+    the quote, unless the quote itself already contains that negation word."""
+    lead = _SENTENCE_END.split(text[max(0, start - SENTENCE_WINDOW) : start])[-1]
+    after = text[end : end + SENTENCE_WINDOW]
+    stop = _SENTENCE_END.search(after)
+    tail = after[: stop.start() + 1] if stop else after
+    return any((rx.search(lead) or rx.search(tail)) and not rx.search(wanted) for rx in _NEGATIONS.values())
+
+
+def _occurrences(text: str, wanted: str) -> list[int]:
+    found = []
+    start = text.find(wanted)
+    while start >= 0 and len(found) < MAX_QUOTE_HITS:
+        found.append(start)
+        start = text.find(wanted, start + len(wanted))
+    return found
 
 
 def quote_status(quote: str, texts: Sequence[str]) -> str:
-    """verified | negated | missing. Negated when any inspected occurrence of the quote is preceded, within its sentence, by a negation."""
+    """verified | negated | missing. Negated when any inspected occurrence of the quote has a negation in its sentence."""
     wanted = _fold(quote)
     if not wanted:
         return "missing"
     for text in texts:
-        start = text.find(wanted)
-        if start < 0:
-            continue
-        negated = False
-        for _ in range(MAX_QUOTE_HITS):
-            negated = negated or _negated(text, start)
-            start = text.find(wanted, start + len(wanted))
-            if start < 0:
-                break
-        return "negated" if negated else "verified"
+        starts = _occurrences(text, wanted)
+        if starts:
+            return "negated" if any(_negated(text, at, at + len(wanted), wanted) for at in starts) else "verified"
     return "missing"
 
 
@@ -421,10 +524,29 @@ def anchors_in(texts: Sequence[str], anchors: Sequence[str]) -> list[str]:
     return hits
 
 
+def anchors_near_quote(quote: str, texts: Sequence[str], anchors: Sequence[str]) -> list[str]:
+    """The anchors found in the quote itself or within ANCHOR_WINDOW characters either side of any inspected occurrence of it in the
+    visible text: a mention in a footer or a menu far from the quoted sentence says nothing about the sentence."""
+    wanted = _fold(quote)
+    for text in texts:
+        starts = _occurrences(text, wanted) if wanted else []
+        if starts:
+            return anchors_in([text[max(0, at - ANCHOR_WINDOW) : at + len(wanted) + ANCHOR_WINDOW] for at in starts], anchors)
+    return []
+
+
+_STRONG_ID = re.compile(r"(?:CWE-\d+|CVE-\d{4}-\d{4,}|GHSA(?:-[2-9cfghjmpqrvwx]{4}){3})", re.IGNORECASE)
+
+
+def strong_anchor(anchor: str) -> bool:
+    """A CWE, CVE or GHSA id: public identifiers a page about the finding names. Rule ids and topics are weaker anchors."""
+    return _STRONG_ID.fullmatch(str(anchor)) is not None
+
+
 @dataclass(frozen=True)
 class SourceResult:
     """What fetching one `--source` showed. `status` is verified | quote_missing | negated | no_anchor | not_official |
-    quote_in_url | duplicate_quote | http_error | unreachable | refused | redirected | unreadable | unavailable (offline)."""
+    quote_in_url | duplicate_quote | proxied | http_error | unreachable | refused | redirected | unreadable | unavailable (offline)."""
 
     url: str
     domain: str
@@ -434,6 +556,7 @@ class SourceResult:
     detail: str = ""
     org: str = ""
     anchors: tuple[str, ...] = ()
+    group: str = ""  # the independence group of the organisation (defaults to the organisation)
 
     @property
     def verified(self) -> bool:
@@ -441,7 +564,7 @@ class SourceResult:
 
     def as_dict(self) -> dict:
         return {"url": self.url, "domain": self.domain, "org": self.org, "quote": self.quote, "status": self.status,
-                "http_status": self.http_status, "detail": self.detail, "anchors": list(self.anchors)}
+                "http_status": self.http_status, "detail": self.detail, "anchors": list(self.anchors), "group": self.group}
 
     def line(self) -> str:
         http = f" (HTTP {self.http_status})" if self.http_status else ""
@@ -472,8 +595,9 @@ def assess_sources(results: Sequence[SourceResult]) -> tuple[bool, str]:
     if failing:
         return False, "source check failed: " + "; ".join(f"{r.url} {r.status}: {r.detail}" for r in failing)
     counted = [r for r in results if r.verified]
-    orgs = sorted({r.org for r in counted})
-    shown = "; ".join(f"{org} ({', '.join(sorted({r.domain for r in counted if r.org == org}))})" for org in orgs)
+    # Independence is counted by group: mirrors of one registry (NVD, cve.org, MITRE) or of one feed (OSV, OpenSSF) are one source.
+    orgs = sorted({r.group or r.org for r in counted})
+    shown = "; ".join(f"{org} ({', '.join(sorted({r.domain for r in counted if (r.group or r.org) == org}))})" for org in orgs)
     if len(orgs) < MIN_DOMAINS:
         return False, f"only {len(orgs)} distinct organisation(s) ({shown}): needs at least {MIN_DOMAINS} sources from different organisations"
     return True, f"{len(counted)} sources verified from {len(orgs)} distinct organisations ({shown})"
@@ -498,7 +622,8 @@ def finding_ids(finding: dict) -> list[str]:
 
 
 def finding_anchors(finding: dict, topics: Sequence[str] = ()) -> list[str]:
-    """What a page must mention to be about THIS finding: its CWE id, its CVE/GHSA ids, its rule id and the validated topics."""
+    """What a page may mention to be about THIS finding: its CWE id, its CVE/GHSA ids, its rule id and the validated topics. When the
+    finding has a CWE, CVE or GHSA id one of those must be found (a rule id or topic alone is not enough: see `Evidence._source`)."""
     found: list[str] = []
     try:
         cwe = int(finding.get("cwe") or 0)
@@ -508,7 +633,7 @@ def finding_anchors(finding: dict, topics: Sequence[str] = ()) -> list[str]:
         found.append(f"CWE-{cwe}")
     found += finding_ids(finding)
     rule = str(finding.get("vuln_id_from_tool") or "").strip()
-    if len(rule) >= MIN_TOPIC:
+    if len(rule) >= MIN_RULE:
         found.append(rule)
     found += list(topics)
     unique: list[str] = []
@@ -518,17 +643,33 @@ def finding_anchors(finding: dict, topics: Sequence[str] = ()) -> list[str]:
     return unique
 
 
+def has_strong_id(finding: dict) -> bool:
+    """True when the finding carries a CWE, CVE or GHSA id."""
+    try:
+        cwe = int(finding.get("cwe") or 0)
+    except (TypeError, ValueError):
+        cwe = 0
+    return cwe > 0 or bool(finding_ids(finding))
+
+
 def validate_topics(topics, finding: dict) -> list[str]:
-    """`--topic` terms: at least MIN_TOPIC characters, and each one must appear in the finding's title, description or rule id
-    (case-insensitive), so a topic cannot be invented to make an unrelated page look relevant."""
+    """`--topic` terms, only for a finding with no CWE, CVE or GHSA id (otherwise one of those must anchor the sources): one word of
+    at least MIN_TOPIC characters, not a generic word (TOPIC_STOPLIST), and a WHOLE word of the finding's title, description or rule id
+    (case-insensitive), so a topic cannot be invented, or made of a fragment, to make an unrelated page look relevant."""
     cleaned: list[str] = []
+    topics = list(topics or [])
+    if topics and has_strong_id(finding):
+        raise UsageError("--topic is only for a finding with no CWE, CVE or GHSA id: this finding has one, and a source must mention it "
+                         "(a topic or a rule id alone cannot anchor a source)")
     haystack = _fold(" ".join(str(finding.get(key) or "") for key in ("title", "description", "vuln_id_from_tool")))
-    for raw in topics or []:
+    for raw in topics:
         term = " ".join(str(raw or "").split())
-        if len(term) < MIN_TOPIC:
-            raise UsageError(f"--topic must be a word of the finding of at least {MIN_TOPIC} characters (got {term!r})")
-        if _fold(term) not in haystack:
-            raise UsageError(f"--topic {term!r} does not appear in the finding's title, description or rule id: name what the finding is about")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", term) or len(term) < MIN_TOPIC:
+            raise UsageError(f"--topic must be ONE word of at least {MIN_TOPIC} characters that names what the finding is about (got {term!r})")
+        if term.casefold() in TOPIC_STOPLIST:
+            raise UsageError(f"--topic {term!r} is too generic to show that a page is about this finding: name something more specific")
+        if not re.search(r"(?<!\w)" + re.escape(_fold(term)) + r"(?!\w)", haystack):
+            raise UsageError(f"--topic {term!r} is not a whole word of the finding's title, description or rule id: name what the finding is about")
         if term.casefold() not in {c.casefold() for c in cleaned}:
             cleaned.append(term)
     if len(cleaned) > MAX_TOPICS:
@@ -683,6 +824,47 @@ class RequestsHttp:
         chosen = proxy or os.environ.get("LABSEC_EVIDENCE_PROXY")
         self.proxies = {"https": chosen} if chosen else None
 
+    @property
+    def proxied(self) -> bool:
+        """True when requests go through LABSEC_EVIDENCE_PROXY: the peer check (DNS rebinding) cannot be done on the proxy's far side."""
+        return bool(self.proxies)
+
+    def _call(self, method: str, url: str, options: dict, deadline: float | None):
+        """`session.request`, bounded by `deadline` including the wait for the status line and headers: a server that drips its headers
+        would otherwise hold the call for as long as each single read keeps getting a byte. Without a deadline it is a direct call."""
+        if deadline is None:
+            return self.session.request(method, url, **options)
+        lock = threading.Lock()
+        box: dict = {}
+        state = {"abandoned": False}
+
+        def run():
+            try:
+                outcome = self.session.request(method, url, **options)
+            except BaseException as exc:  # noqa: BLE001 - handed to the caller's thread
+                outcome = exc
+            with lock:
+                if not state["abandoned"]:
+                    box["outcome"] = outcome
+                    return
+            if hasattr(outcome, "close"):  # answered after the caller gave up: nobody will read it
+                try:
+                    outcome.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(max(0.0, deadline - time.monotonic()))
+        with lock:
+            if "outcome" not in box:
+                state["abandoned"] = True
+                raise HttpError("the source took too long to answer (the response headers did not arrive within the time budget)")
+            outcome = box["outcome"]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
     def _send(self, method: str, url: str, json_body, deadline: float | None = None):
         options = {"timeout": self.timeout, "allow_redirects": False, "stream": True}
         if json_body is not None:
@@ -697,7 +879,7 @@ class RequestsHttp:
                     raise HttpError("the source took too long to answer (time budget exhausted)")
                 options["timeout"] = tuple(min(float(t), remaining) for t in self.timeout)
             try:
-                response = self.session.request(method, url, **options)
+                response = self._call(method, url, options, deadline)
             except self._requests.RequestException as exc:
                 reason = type(exc).__name__
             else:
@@ -773,6 +955,8 @@ class RequestsHttp:
         """`hop_ok(url)` is asked about EVERY address the request visits, redirects included, before anything is sent to it;
         `deadline` is an absolute `time.monotonic()` time for the whole request (connect, redirects, download)."""
         current = url
+        if want_text and deadline is None:
+            deadline = time.monotonic() + SOURCE_DEADLINE
         for _ in range(MAX_REDIRECTS + 1):
             parts = urlsplit(current)
             if parts.scheme != "https" or not parts.hostname:
@@ -1068,18 +1252,27 @@ class Evidence:
         host = urlsplit(url).hostname
         domain = registrable_domain(host) or str(host)
 
+        who = {"org": "", "group": ""}
+
         def result(status, detail="", http_status=None, org="", found=()):
-            return SourceResult(url, domain, quote, status, http_status, detail, org, tuple(found))
+            return SourceResult(url, domain, quote, status, http_status, detail, org or who["org"], tuple(found), who["group"])
 
         if user_content_host(host):
             return result("refused", f"{host} is a hosting platform where anyone can publish: not an official source")
-        org = self.allowlist.org_of(host)
-        if org is None:
+        path = urlsplit(url).path
+        entry = self.allowlist.lookup(host, path)
+        if entry is None:
             if self.allowlist.error:
                 return result("not_official", self.allowlist.error)
             if any(label.startswith("xn--") for label in str(host).split(".")) or not str(host).isascii():
                 return result("not_official", "internationalized (xn--) host names are never official sources")
-            return result("not_official", f"{host} is not on the official-sources allowlist ({FP_SOURCES_FILE}); extending it is a reviewed pull request")
+            listed = self.allowlist.lookup(host)
+            if listed is not None:
+                rule = self.allowlist.denied_by(listed, path)
+                return result("not_official", f"{path or '/'} is a user-content path ({rule}) even on the official host {host}: not an official source")
+            return result("not_official", f"{host} is not on the official-sources allowlist ({FP_SOURCES_FILE}; hosts match exactly); extending it is a reviewed pull request")
+        org = who["org"] = entry.org
+        who["group"] = entry.group
         if quote_echoed_by_url(url, quote):
             return result("quote_in_url", "the quote can be read out of the source URL itself: a page that echoes the request proves nothing", org=org)
         if self.offline:
@@ -1092,7 +1285,7 @@ class Evidence:
                 port = urlsplit(hop).port
             except ValueError:
                 return False
-            return port in (None, 443) and self.allowlist.org_of(urlsplit(hop).hostname) == org
+            return port in (None, 443) and self.allowlist.org_of_url(hop) == org
 
         deadline = min(limit, time.monotonic() + SOURCE_DEADLINE)
         try:
@@ -1106,8 +1299,8 @@ class Evidence:
         if not 200 <= response.status < 300:
             return result("http_error", f"the source answers HTTP {response.status}", response.status, org)
         final = urlsplit(response.url).hostname if response.url else host
-        if self.allowlist.org_of(final) != org:
-            return result("redirected", f"redirected to {final}, which is not the cited source's organisation", response.status, org)
+        if self.allowlist.org_of_url(response.url or url) != org:
+            return result("redirected", f"redirected to {final}, which is not an official page of the cited source's organisation", response.status, org)
         if response.text is None:
             return result("unreadable", "the answer is not a text page within the size limit", response.status, org)
         try:
@@ -1118,12 +1311,18 @@ class Evidence:
         if state == "missing":
             return result("quote_missing", "the page does not contain the quoted text as a reader sees it", response.status, org)
         if state == "negated":
-            return result("negated", "the page puts a negation (not, never, no longer, n't) right before the quoted text: it says the opposite", response.status, org)
-        found = anchors_in(texts, anchors)
+            return result("negated", "the sentence of the quoted text holds a negation (not, never, no longer, n't, cannot): the page may say the opposite", response.status, org)
+        found = anchors_near_quote(quote, texts, anchors)
+        strong = [a for a in anchors if strong_anchor(a)]
+        near = f"within {ANCHOR_WINDOW} characters of the quoted text"
         if not found:
             if not anchors:
-                return result("no_anchor", "the finding has no CWE, CVE/GHSA or rule id to tie a source to it: add --topic <a word of the finding's title, description or rule id>", response.status, org)
-            return result("no_anchor", f"the page mentions none of the finding's anchors ({', '.join(anchors[:6])}): it is not about this finding", response.status, org)
+                return result("no_anchor", "the finding has no CWE, CVE/GHSA or rule id to tie a source to it: add --topic <one word of the finding's title, description or rule id>", response.status, org)
+            return result("no_anchor", f"the page mentions none of the finding's anchors ({', '.join(anchors[:6])}) {near}: it is not about this finding", response.status, org)
+        if strong and not any(a in strong for a in found):
+            return result("no_anchor", f"the finding has {', '.join(strong[:4])}: a source must mention one of them {near} (a rule id or a topic alone is not enough)", response.status, org)
+        if getattr(self.http, "proxied", False):
+            return result("proxied", "fetched through LABSEC_EVIDENCE_PROXY: the address the connection reached cannot be checked (peer check), so this source does not count for auto-accept: a human decides", response.status, org, found)
         return result("verified", "the quote is on the page", response.status, org, found)
 
     # -- CISA KEV
@@ -1274,9 +1473,10 @@ class Evidence:
         if self.offline:
             return self._offline("evidence_url", url)
         try:
-            response = self.http.request("HEAD", url, want_json=False, public_only=True)
+            limit = time.monotonic() + SOURCE_DEADLINE
+            response = self.http.request("HEAD", url, want_json=False, public_only=True, deadline=limit)
             if response.status in (403, 405, 501):
-                response = self.http.request("GET", url, want_json=False, public_only=True)
+                response = self.http.request("GET", url, want_json=False, public_only=True, deadline=limit)
         except HttpRefused as exc:
             return Check("evidence_url", "rejected", f"the evidence URL was refused: {exc}", url)
         except HttpError as exc:

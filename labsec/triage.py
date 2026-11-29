@@ -375,7 +375,7 @@ def mark_false_positive(
     _refuse_if_risk_accepted(finding)
     anchors = ev.finding_anchors(finding, ev.validate_topics(topics, finding))
     tags = finding.get("tags") or []
-    extra = {"justification": label, "evidence_url": url, "reason": clean, "sources": [], "source_domains": [], "source_orgs": [], "anchors": anchors, "auto_accepted": False}
+    extra = {"justification": label, "evidence_url": url, "reason": clean, "sources": [], "source_domains": [], "source_orgs": [], "source_groups": [], "anchors": anchors, "auto_accepted": False}
     if finding.get("false_p"):
         # Already a false positive (by LabSecurity, a legacy mark or a person in the UI): nothing is written or queried.
         # A mark of ours without a recorded justification is legacy: it has no evidence behind it.
@@ -397,6 +397,7 @@ def mark_false_positive(
     extra["sources"] = [r.as_dict() for r in results]
     extra["source_domains"] = sorted({r.domain for r in results})
     extra["source_orgs"] = sorted({r.org for r in results if r.org})
+    extra["source_groups"] = sorted({r.group or r.org for r in results if r.org})
     kind = "proposed" if decision.outcome == "proposed" else "accepted"
     auto = kind == "accepted" and ev.needs_sources(finding.get("severity"))
     extra["auto_accepted"] = auto

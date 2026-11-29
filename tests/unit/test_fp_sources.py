@@ -101,9 +101,9 @@ def test_json_sources_field_is_additive_and_outcome_stays_in_the_old_vocabulary(
     assert result["source_orgs"] == ["Docker, Inc.", "Python Software Foundation"]
     assert result["sources"] == [
         {"url": PYTHON, "domain": "python.org", "org": "Python Software Foundation", "quote": Q_PYTHON, "status": "verified", "http_status": 200,
-         "detail": "the quote is on the page", "anchors": ["CWE-89"]},
+         "detail": "the quote is on the page", "anchors": ["CWE-89"], "group": "Python Software Foundation"},
         {"url": DOCKER, "domain": "docker.com", "org": "Docker, Inc.", "quote": Q_DOCKER, "status": "verified", "http_status": 200,
-         "detail": "the quote is on the page", "anchors": ["CWE-89"]},
+         "detail": "the quote is on the page", "anchors": ["CWE-89"], "group": "Docker, Inc."},
     ]
     assert {c["name"] for c in result["checks"]} == {"kev", "epss", "osv", "trufflehog", "evidence_url"}
 

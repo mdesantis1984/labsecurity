@@ -92,19 +92,19 @@ def test_the_default_allowlist_loads_from_the_repo_and_maps_hosts_to_organisatio
     assert allowed.org_of("docs.docker.com") not in (None, allowed.org_of("docs.python.org"))
 
 
-@pytest.mark.parametrize("host", ["docs.python.org", "DOCS.Python.ORG", "docs.python.org.", "a.docs.python.org"])
-def test_a_host_matches_on_the_exact_name_or_a_suffix_with_a_dot_boundary(host):
+@pytest.mark.parametrize("host", ["docs.python.org", "DOCS.Python.ORG", "docs.python.org."])
+def test_a_host_matches_on_the_exact_name_only(host):
     assert evidence.Allowlist.of({"PSF": ["docs.python.org"]}).org_of(host) == "PSF"
 
 
 @pytest.mark.parametrize("host", ["evildocs.python.org", "docs.python.org.evil.example", "python.org", "xdocs.python.org", "docs-python.org", "", None,
-                                  "xn--docs-python.org", "docs.xn--pythn-mua.org", "docs.pythön.org", "docs.python.org:443"])
+                                  "xn--docs-python.org", "docs.xn--pythn-mua.org", "docs.pythön.org", "docs.python.org:443", "a.docs.python.org"])
 def test_a_host_that_only_looks_like_an_allowlisted_one_is_not_official(host):
     assert evidence.Allowlist.of({"PSF": ["docs.python.org"]}).org_of(host) is None
 
 
 def test_punycode_hosts_are_never_official_even_under_an_allowlisted_name():
-    allowed = evidence.Allowlist.of({"PSF": ["python.org"]})
+    allowed = evidence.Allowlist.of({"PSF": ["python.org"]}, subdomains=["python.org"])
     assert allowed.org_of("xn--pyton-9qa.python.org") is None and allowed.org_of("python.org") == "PSF"
 
 
@@ -230,26 +230,26 @@ def test_a_topic_makes_a_page_relevant_when_the_finding_itself_names_it():
 
 
 def test_a_topic_the_finding_does_not_mention_is_refused_and_nothing_changes():
-    d = lab()
+    d = lab(cwe=None)
     runner = clean_evidence(sources_routes())
     with pytest.raises(UsageError) as error:
         mark(d, runner=runner, topics=["kubernetes"])
-    assert "--topic" in str(error.value) and "title, description or rule id" in str(error.value)
+    assert "--topic" in str(error.value) and "title, description or rule id" in str(error.value) and "whole word" in str(error.value)
     assert d.writes() == [] and runner.http.requests == []
 
 
-@pytest.mark.parametrize("topic", ["sql", "  ", "", "abc"])
-def test_a_topic_needs_at_least_four_characters(topic):
-    d = lab()
+@pytest.mark.parametrize("topic", ["sql", "  ", "", "abc", "shell"])
+def test_a_topic_needs_at_least_six_characters(topic):
+    d = FakeDojo([finding(1, "High", "Use of shell and sql", cwe=None)])
     with pytest.raises(UsageError) as error:
         mark(d, topics=[topic])
-    assert "--topic" in str(error.value) and "4" in str(error.value) and d.writes() == []
+    assert "--topic" in str(error.value) and "6" in str(error.value) and d.writes() == []
 
 
 def test_a_topic_may_match_the_title_the_description_or_the_rule_id_in_any_case():
-    f = finding(1, "High", "Title about Widgets", description="body mentions GADGETS", vuln_id_from_tool="rule.frobnicate-things")
+    f = finding(1, "High", "Title about Widgets", description="body mentions GADGETS", vuln_id_from_tool="rule.frobnicate-things", cwe=None)
     for topic in ("widgets", "gadgets", "FROBNICATE"):
-        assert evidence.finding_anchors(f, evidence.validate_topics([topic], f)) == ["CWE-89", "rule.frobnicate-things", topic]
+        assert evidence.finding_anchors(f, evidence.validate_topics([topic], f)) == ["rule.frobnicate-things", topic]
 
 
 def test_cli_topic_flag_is_passed_through_and_documented(monkeypatch, tmp_path, capsys):
@@ -307,7 +307,7 @@ def test_the_same_quote_differing_only_in_case_spacing_and_typography_is_the_sam
 
 
 def test_a_duplicate_quote_does_not_block_when_two_other_sources_are_enough():
-    third = "https://owasp.org/www-community/x"
+    third = "https://owasp.org/Top10/x"
     routes = sources_routes({("GET", third): page(body(f"CWE-89. {Q_PYTHON}"))})
     d = lab()
     result = mark(d, sources=[(PYTHON, Q_PYTHON), (third, Q_PYTHON), (DOCKER, Q_DOCKER)], routes=routes)
@@ -332,7 +332,7 @@ def test_a_redirect_out_of_the_organisation_and_back_is_refused_at_the_first_for
 
 def test_redirects_inside_the_organisation_are_followed(monkeypatch):
     monkeypatch.setattr(evidence, "_assert_public", lambda host: None)
-    allowed = evidence.Allowlist.of({"Org A": ["a.example"]})
+    allowed = evidence.Allowlist.of({"Org A": ["a.example", "www.a.example"]})
     client, session = http_with(FakeResponse(301, b"", {"Location": "https://www.a.example/x"}),
                                 FakeResponse(200, body(f"CWE-89 {Q_PYTHON}").encode(), {"Content-Type": "text/html"}))
     runner = evidence.Evidence(http=client, cache=evidence.FeedCache(None), offline=False, allowlist=allowed)
@@ -400,9 +400,10 @@ def test_a_quote_the_page_negates_does_not_count(lead):
     assert_proposed_and_still_blocking(d, result, "negated")
 
 
-def test_a_negation_in_an_earlier_sentence_or_after_the_quote_does_not_matter():
+def test_a_negation_in_an_earlier_or_later_sentence_does_not_matter():
+    # A negation in the same sentence, before or after the quote, does negate it (see test_fp_source_round2.py).
     assert verdict(body(f"CWE-89. You do not need to worry. {Q_PYTHON}. Never mind.")).status == "verified"
-    assert verdict(body(f"CWE-89. {Q_PYTHON}, not the other way around.")).status == "verified"
+    assert verdict(body(f"CWE-89. {Q_PYTHON}. Not the other way around.")).status == "verified"
 
 
 def test_any_negated_occurrence_of_the_quote_blocks_it():
