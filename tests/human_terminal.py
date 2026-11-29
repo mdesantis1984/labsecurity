@@ -1,9 +1,12 @@
-"""Plays the human of `labsec approve-fp` in live tests: stdin and stdout are a real pseudo-terminal."""
+"""Plays the human of `labsec approve-fp` in live tests: the pseudo-terminal is the controlling terminal of the child
+(approve-fp reads the typed id from /dev/tty, not from stdin)."""
 
 from __future__ import annotations
 
+import fcntl
 import os
 import pty
+import termios
 import subprocess
 import time
 from pathlib import Path
@@ -17,6 +20,8 @@ def approve_fp(finding_id: int, *, typed: str | None = None, timeout: int = 120)
     proc = subprocess.Popen(
         [str(ROOT / "bin" / "labsec"), "approve-fp", str(finding_id)],
         stdin=slave, stdout=slave, stderr=subprocess.PIPE, text=True, close_fds=True,
+        start_new_session=True,  # a session of its own, then the pty becomes its controlling terminal (/dev/tty)
+        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     os.close(slave)
     os.write(master, f"{typed if typed is not None else finding_id}\n".encode())

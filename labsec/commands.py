@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -126,20 +127,56 @@ def make_evidence() -> evidence.Evidence:
     return evidence.Evidence()
 
 
+TTY_PATH = "/dev/tty"
+MAX_ANSWER = 64
+
+
 def _interactive() -> bool:
     """True only when a person is at a terminal: stdin and stdout are both TTYs."""
     return bool(sys.stdin.isatty() and sys.stdout.isatty())
 
 
+def _tty_answer(prompt: str, path: str | None = None) -> str:
+    """Ask on the controlling terminal and read the answer from it, never from stdin: a pty wired to stdin and stdout by
+    another process is not the terminal of a person. Refuses when the device cannot be opened (no controlling terminal)."""
+    path = path or TTY_PATH
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    except OSError as exc:
+        raise UsageError(
+            f"approve-fp needs a controlling terminal: {path} cannot be opened ({exc.strerror or exc}); a person must run it, an agent cannot"
+        ) from exc
+    try:
+        os.write(fd, prompt.encode("utf-8", "replace"))
+        line = bytearray()
+        while len(line) < MAX_ANSWER:
+            byte = os.read(fd, 1)
+            if not byte or byte == b"\n":
+                break
+            line += byte
+        return line.decode("utf-8", "replace").strip()
+    finally:
+        os.close(fd)
+
+
 def _approve(dojo, args, as_json: bool) -> int:
-    """`approve-fp` is human-only: it needs a terminal and the finding id typed back. There is no bypass."""
+    """`approve-fp` is human-only: it needs a terminal, re-runs the evidence checks and takes the finding id typed back on
+    /dev/tty. There is no bypass."""
     if not _interactive():
         raise UsageError("approve-fp needs an interactive terminal (stdin and stdout): a person must run it, an agent cannot")
     proposal = triage.proposal(dojo, args.id)
-    summary = triage.render_proposal_text(proposal)
-    print(summary, file=sys.stderr if as_json else sys.stdout)
-    typed = input(f"Type the finding id ({args.id}) to approve this false positive: ")
-    if typed.strip() != str(args.id):
+    recheck = triage.recheck_proposal(dojo, args.id, make_evidence())
+    if recheck["outcome"] == "rejected":
+        if as_json:
+            _print_json(triage.recheck_result(recheck))
+        else:
+            print(f"labsec: {redact(triage.render_recheck_refusal(recheck))}", file=sys.stderr)
+        return 2
+    shown = sys.stderr if as_json else sys.stdout
+    print(triage.render_proposal_text(proposal), file=shown)
+    print(triage.render_recheck_text(recheck), file=shown)
+    typed = _tty_answer(f"Type the finding id ({args.id}) to approve this false positive: ")
+    if typed != str(args.id):
         raise UsageError(f"the id typed did not match {args.id}: nothing was approved")
     result = triage.approve_false_positive(dojo, args.id)
     print(json.dumps(result, indent=2, ensure_ascii=False) if as_json else triage.render_mark_text(result))

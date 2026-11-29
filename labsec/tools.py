@@ -116,7 +116,12 @@ class ToolSpec:
 
     `category` is the primary kind of finding (sast, secrets, sca, iac, sbom, quality, dast); `secondary` lists the
     other kinds the tool also reports. `scan_type` and `test_title` say how the report enters DefectDojo; DefectDojo
-    closes old findings per test type, so no two rows share one. `runner` is the name of the function in this module
+    closes old findings per test type, so no two rows may share one. For a normal scan type the test type is the scan
+    type. SARIF is a dynamic type: DefectDojo 3.5.300 names it "<driver name> Scan (SARIF)" after the first run's
+    `tool.driver.name` in the report (dojo/tools/sarif/parser.py get_tests, dojo/importers/base_importer.py
+    consolidate_dynamic_tests), so `test_title` only names the Test and does NOT scope closing: two SARIF rows stay
+    apart only while their reports carry different driver names (zizmor: "zizmor"; the Roslyn logs: the compiler's
+    name; tests/unit/test_new_tools.py pins it). `runner` is the name of the function in this module
     that runs the tool, or None when another runner returns its outcome (dotnet-analyzers comes out of `run_sonar`).
     """
 
@@ -204,10 +209,14 @@ def tools_for(categories) -> list[str]:
 
 
 def runner_names(categories, csharp: bool = False) -> set[str]:
-    """Runners to execute. On a C# project the SonarQube runner also produces dotnet-analyzers, so it runs for either."""
+    """Runners to execute. On a C# project the SonarQube runner also produces dotnet-analyzers, so it runs for either.
+    Whenever SonarQube runs, ESLint runs first: its report enters SonarQube as external issues, and an import without
+    them would close the ESLint-origin issues SonarQube already holds (that import is not limited to the selection)."""
     names = set(tools_for(categories))
     if "dotnet-analyzers" in names and csharp:
         names.add("sonarqube")
+    if "sonarqube" in names:
+        names.add("eslint")
     return names
 
 
@@ -253,7 +262,9 @@ def runners() -> list[tuple[str, Callable]]:
 
 
 def offline() -> bool:
-    """`LABSEC_OFFLINE=1`: the lap must not contact any provider (secret verification, the OSV database)."""
+    """`LABSEC_OFFLINE=1`: skips the tools that send data to a provider (TruffleHog's secret verification, OSV-Scanner's
+    queries to api.osv.dev). It does NOT cover Trivy: Trivy downloads its vulnerability database at runtime (its command
+    has no `--skip-db-update`), so it keeps using the network, or its cached copy, whatever this says."""
     return os.environ.get("LABSEC_OFFLINE", "").strip().lower() in ("1", "true", "yes")
 
 
@@ -756,6 +767,7 @@ def run_hadolint(ctx: Ctx) -> ToolOutcome:
         return ToolOutcome("hadolint", "failed", reason=f"exit {result.returncode}: {result.tail(4)}")
     if not report.read_text(encoding="utf-8").strip():  # DefectDojo refuses a zero-byte upload
         report.write_text("[]\n", encoding="utf-8")
+    reports.normalize_hadolint(report)  # only the Dockerfile security rules keep a blocking level
     return ToolOutcome("hadolint", "ok", report=report, scan_type=spec("hadolint").scan_type, test_title="hadolint")
 
 

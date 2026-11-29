@@ -113,6 +113,23 @@ def test_finding_ids_come_from_vulnerability_ids_rule_and_title_without_duplicat
     assert evidence.finding_ids(finding(2, title="SQL built by concatenation")) == []
 
 
+def test_finding_ids_also_come_from_the_description_after_the_structured_fields():
+    f = finding(1, title="Vulnerable dependency", vulnerability_ids=[{"vulnerability_id": "CVE-2020-0001"}],
+                description="Fixed in 2.15.0. References: cve-2021-44228, GHSA-JFH8-c2jp-5v3q and CVE-2020-0001 again.")
+    assert evidence.finding_ids(f) == ["CVE-2020-0001", CVE, GHSA]
+    assert evidence.finding_ids(finding(2, description="no identifiers here, only CVE-12-1 and GHSA-nope")) == []
+
+
+def test_only_the_public_ids_of_the_description_leave_the_machine():
+    secret = "internal host db-prod.corp.example password hunter2"
+    f = cve_finding(description=f"{secret} see {GHSA}")
+    ev = clean_evidence({KEV: ok(kev_feed("CVE-2020-0001")), EPSS: ok(epss_body(CVE_2021_44228=0.01)),
+                         OSV_CVE: ok(osv_record(CVE, COMPONENT, ["2.15.0"])), OSV_GHSA: ok(osv_record(GHSA, COMPONENT, ["2.15.0"]))})
+    ev.check(FakeDojo([f]), f, "component_not_present", None)
+    assert GHSA in " ".join(ev.http.urls())
+    assert "hunter2" not in repr(ev.http.requests) and "db-prod" not in repr(ev.http.requests)
+
+
 # ----------------------------------------------------------------------------- KEV
 def test_kev_hit_needs_a_human_and_names_the_public_source():
     ev = clean_evidence({KEV: ok(kev_feed(CVE)), EPSS: ok(epss_body(CVE_2021_44228=0.01))})
@@ -268,6 +285,19 @@ def test_evidence_url_that_cannot_be_reached_is_unavailable_and_a_refused_one_is
     assert refused.status == "rejected" and "private address" in refused.detail
 
 
+def test_a_label_over_63_chars_is_refused_not_a_traceback():
+    """getaddrinfo raises UnicodeError for a DNS label longer than 63 characters: that is a refusal, never a crash."""
+    long_url = "https://" + "a" * 64 + ".example.org/design"
+    client, session = http_with(FakeResponse(200))
+    with pytest.raises(HttpRefused):
+        client.request("HEAD", long_url, want_json=False, public_only=True)
+    assert session.calls == []
+    f = finding(1, "Medium")
+    real = Evidence(http=client, cache=FeedCache(None), offline=False)
+    verdict = by_name(real.check(FakeDojo([f]), f, "inline_mitigations_already_exist", long_url))["evidence_url"]
+    assert verdict.status == "rejected" and "host name" in verdict.detail
+
+
 def test_no_evidence_url_is_not_applicable():
     _, checks = run(finding(1, "Medium"))
     assert checks["evidence_url"].status == "not_applicable"
@@ -413,6 +443,39 @@ def test_a_bad_refresh_never_replaces_the_last_good_cache(tmp_path):
     broken = cached(tmp_path, {KEV: ok({"vulnerabilities": []}), EPSS: ok(epss_body(CVE_2021_44228=0.01))}, clock)
     assert kev_status(broken).status == "needs_human"  # served from the last good copy
     assert (tmp_path / "evidence" / "kev.json").read_text() == before
+
+
+def test_a_future_dated_cache_entry_is_not_fresh(tmp_path):
+    """fetched_at in the future (clock skew, a tampered file) made `now - fetched_at` negative, so the entry stayed
+    'fresh' for ever. It is neither fresh nor a usable last-good copy."""
+    cache_dir = tmp_path / "evidence"
+    clock = Clock()
+    future = (clock.value + timedelta(days=30)).isoformat()
+    entries = {"kev": {"catalog_version": "old", "cves": [CVE]}}
+    seed = Evidence(http=FakeHttp(), cache=FeedCache(cache_dir), offline=False, now=clock)
+    seed.cache.put("kev", "feed", entries["kev"], clock.value)
+    path = cache_dir / "kev.json"
+    raw = json.loads(path.read_text())
+    next(iter(raw["entries"].values()))["fetched_at"] = future
+    path.write_text(json.dumps(raw))
+    routes = {KEV: ok(kev_feed("CVE-2020-0001")), EPSS: ok(epss_body(CVE_2021_44228=0.01))}
+    fetching = Evidence(http=FakeHttp(routes), cache=FeedCache(cache_dir), offline=False, now=clock)
+    assert kev_status(fetching).status == "pass" and fetching.http.urls().count(evidence.KEV_URL) == 1  # asked again
+    next(iter(raw["entries"].values()))["fetched_at"] = future
+    path.write_text(json.dumps(raw))
+    down = Evidence(http=FakeHttp({KEV: HttpError("offline"), EPSS: HttpError("offline")}), cache=FeedCache(cache_dir), offline=False, now=clock)
+    assert kev_status(down).status == "unavailable"  # a future-dated copy is not trusted as last good either
+
+
+def test_a_future_dated_epss_entry_is_not_fresh(tmp_path):
+    cache_dir = tmp_path / "evidence"
+    clock = Clock()
+    FeedCache(cache_dir).put("epss", CVE, {"scored": True, "epss": 0.9, "percentile": 0.9, "date": "2026-11-29"}, clock.value + timedelta(days=30))
+    routes = {KEV: ok(kev_feed("CVE-2020-0001")), EPSS: ok(epss_body(CVE_2021_44228=0.01))}
+    ev = Evidence(http=FakeHttp(routes), cache=FeedCache(cache_dir), offline=False, now=clock)
+    f = cve_finding()
+    check = by_name(ev.check(FakeDojo([f]), f, "rule_misfire", None))["epss"]
+    assert check.status == "pass" and EPSS[1] in ev.http.urls()
 
 
 def test_a_corrupt_or_tampered_cache_file_is_ignored(tmp_path):

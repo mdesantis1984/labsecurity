@@ -165,8 +165,13 @@ def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, 
         except Exception as exc:  # noqa: BLE001 - one tool failing must not hide the others
             result = tools.ToolOutcome(name, "failed", reason=redact(str(exc), known)[:300])
         for outcome in result if isinstance(result, list) else [result]:
-            if outcome.name not in chosen:  # the SonarQube step also yields dotnet-analyzers, and the reverse: only the selected one counts
+            helper_failed = outcome.name == "eslint" and outcome.status == "failed"
+            if outcome.name not in chosen and not helper_failed:
+                # The SonarQube step also yields dotnet-analyzers, and the reverse; ESLint can run only to feed SonarQube.
+                # Only the selected tool counts, except a failed ESLint: SonarQube then lost its external issues.
                 continue
+            if outcome.name not in chosen:
+                outcome.reason = f"ran only to feed SonarQube external issues: {outcome.reason}"
             if outcome.name == "trivy" and outcome.status == "ok" and tools.trivy_note(categories):
                 outcome.reason = tools.trivy_note(categories)
             _log(f"  {outcome.name}: {outcome.status}" + (f" ({outcome.reason})" if outcome.reason else ""))
@@ -224,7 +229,8 @@ def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, 
         if outcome.artifact is not None:
             row["artifact"] = str(outcome.artifact)
         tool_rows.append(row)
-    missing = [row.name for row in tools.TOOLS if row.name not in chosen]
+    reported = {outcome.name for outcome in outcomes}
+    missing = [row.name for row in tools.TOOLS if row.name not in chosen and row.name not in reported]
     if missing:  # a partial run keeps the table complete: what was not selected is skipped, never "no findings"
         tool_rows += [{"name": name, "status": "skipped", "findings": 0, "reason": tools.PARTIAL_REASON} for name in missing]
         order = [row.name for row in tools.TOOLS]

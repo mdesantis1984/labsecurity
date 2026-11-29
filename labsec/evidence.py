@@ -98,11 +98,13 @@ def validate_evidence_url(url: str | None, label: str) -> str | None:
 
 
 def finding_ids(finding: dict) -> list[str]:
-    """CVE and GHSA ids of a finding: `vulnerability_ids`, the rule id and the title (the same sources triage reads)."""
+    """CVE and GHSA ids of a finding: `vulnerability_ids`, the rule id, the title and the description (public ids only)."""
     sources: list[str] = []
     for item in finding.get("vulnerability_ids") or []:
         sources.append(str(item.get("vulnerability_id", "") if isinstance(item, dict) else item))
-    sources += [str(finding.get("vuln_id_from_tool") or ""), str(finding.get("title") or "")]
+    # The description comes last: ids named in the structured fields win when MAX_IDS cuts the list. Only the matched
+    # ids are used, so nothing else of the text can leave the machine.
+    sources += [str(finding.get("vuln_id_from_tool") or ""), str(finding.get("title") or ""), str(finding.get("description") or "")]
     found: list[str] = []
     for text in sources:
         for match in _ID_IN_TEXT.finditer(text):
@@ -174,6 +176,8 @@ def _assert_public(host: str) -> None:
     except ValueError:
         try:
             addresses = [ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(lowered, None)]
+        except UnicodeError as exc:  # a DNS label over 63 characters, or an empty one: never a valid host name
+            raise HttpRefused(f"{host[:80]} is not a valid host name") from exc
         except OSError as exc:
             raise HttpError(f"cannot resolve {host}") from exc
     if not addresses or any(not address.is_global for address in addresses):
@@ -459,7 +463,7 @@ class Evidence:
     def _cached(self, source: str, key: str, fetch, validate):
         """(data, origin, fetched_at): the cache while fresh, else the network, else the last good copy, else unavailable."""
         now = self.now()
-        entry = self.cache.get(source, key, validate)
+        entry = self._not_future(self.cache.get(source, key, validate), now)
         if entry and now - entry.fetched_at < TTL[source]:
             return entry.data, "cache", entry.fetched_at
         try:
@@ -470,6 +474,12 @@ class Evidence:
             raise FeedUnavailable(str(exc)) from exc
         self.cache.put(source, key, data, now)
         return data, "network", now
+
+    @staticmethod
+    def _not_future(entry: CacheEntry | None, now: datetime) -> CacheEntry | None:
+        """An entry stamped after `now` (clock skew, a tampered file) has a negative age: it would count as fresh for ever.
+        It is neither fresh nor a last-good copy."""
+        return entry if entry is not None and entry.fetched_at <= now else None
 
     @staticmethod
     def _stale(origin: str, fetched_at: datetime) -> str:
@@ -525,7 +535,7 @@ class Evidence:
         scores: dict[str, tuple[dict, str, datetime]] = {}
         missing = []
         for cve in cves:
-            entry = self.cache.get("epss", cve, _valid_epss)
+            entry = self._not_future(self.cache.get("epss", cve, _valid_epss), now)
             if entry and now - entry.fetched_at < TTL["epss"]:
                 scores[cve] = (entry.data, "cache", entry.fetched_at)
             else:
@@ -538,7 +548,7 @@ class Evidence:
                 fetched = parse_epss(response.payload, missing)
             except FeedError as exc:
                 for cve in missing:
-                    old = self.cache.get("epss", cve, _valid_epss)
+                    old = self._not_future(self.cache.get("epss", cve, _valid_epss), now)
                     if old is None or now - old.fetched_at > MAX_STALE:
                         return Check("epss", "unavailable", str(exc), source)
                     scores[cve] = (old.data, "stale", old.fetched_at)

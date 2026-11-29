@@ -121,24 +121,74 @@ def test_defectdojo_scan_types_of_the_new_tools():
 
 
 # ----------------------------------------------------------------------------- close_old_findings is per test type (S7)
+# Driver names the two SARIF tools put in `runs[].tool.driver.name`. zizmor 1.33.1 prints "zizmor" (also for a workflow
+# with no findings: one run, zero results); the Roslyn compiler logs that merge_sarif keeps carry the compiler's name.
+ZIZMOR_SARIF = {
+    "version": "2.1.0",
+    "runs": [
+        {
+            "tool": {"driver": {"name": "zizmor", "version": "1.33.1", "rules": [{"id": "zizmor/excessive-permissions"}]}},
+            "results": [
+                {
+                    "ruleId": "zizmor/excessive-permissions",
+                    "level": "error",
+                    "message": {"text": "overly broad permissions"},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": ".github/workflows/ci.yml"}, "region": {"startLine": 3}}}],
+                }
+            ],
+        }
+    ],
+}
+ROSLYN_SARIF = {
+    "version": "2.1.0",
+    "runs": [
+        {
+            "tool": {"driver": {"name": "Microsoft (R) Visual C# Compiler", "rules": [{"id": "CA3001", "properties": {"category": "Security"}}]}},
+            "results": [
+                {
+                    "ruleId": "CA3001",
+                    "ruleIndex": 0,
+                    "level": "warning",
+                    "message": {"text": "m"},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file:///work/Api/P.cs"}, "region": {"startLine": 3}}}],
+                }
+            ],
+        }
+    ],
+}
+
+
+def driver_names(sarif):
+    return [run["tool"]["driver"]["name"] for run in sarif["runs"]]
+
+
 class DojoModel:
-    """What DefectDojo 3.5.300 does on import with close_old_findings (dojo/importers/default_importer.py,
-    get_close_old_findings_queryset): only findings of the SAME test type, other tests, are closed. A SARIF report
-    takes the tool name of the report as its test type (consolidate_dynamic_tests), which `test_title` mirrors here."""
+    """What DefectDojo 3.5.300 does on import with close_old_findings. Only findings of the SAME test type, in other
+    tests, are closed (dojo/importers/default_importer.py:378-420, get_close_old_findings_queryset; the filter is
+    `test__test_type=self.test.test_type` at line 390, product scope at 411). A SARIF report is a dynamic test type: the parser's get_tests names the
+    test after the driver of each run (dojo/tools/sarif/parser.py:114-123), the importer keeps the FIRST run
+    (dojo/importers/base_importer.py:465-470, consolidate_dynamic_tests) and the Test_Type is "<driver> Scan (SARIF)"
+    (dojo/importers/test_type_names.py:11-38). The import's `test_title` only names the Test and never scopes closing."""
 
     def __init__(self):
         self.open = {}  # finding key -> test type
 
     @staticmethod
-    def test_type(data):
-        return data["test_title"] if data["scan_type"] == "SARIF" else data["scan_type"]
+    def test_type(data, driver=None):
+        if data["scan_type"] != "SARIF":
+            return data["scan_type"]
+        return f"{driver} Scan (SARIF)"
 
-    def import_scan(self, data, keys):
+    def import_scan(self, data, keys, driver=None):
         assert data["close_old_findings"] == "true"
-        kind = self.test_type(data)
+        kind = self.test_type(data, driver)
         for key in [k for k, t in self.open.items() if t == kind and k not in keys]:
             del self.open[key]
         self.open.update({key: kind for key in keys})
+
+
+# What each SARIF tool sends, as read from its report (see the two fixtures above).
+SARIF_DRIVER = {"zizmor": driver_names(ZIZMOR_SARIF)[0], "dotnet-analyzers": driver_names(ROSLYN_SARIF)[0]}
 
 
 def test_importing_one_tool_never_closes_the_findings_of_another(tmp_path):
@@ -163,23 +213,47 @@ def test_importing_one_tool_never_closes_the_findings_of_another(tmp_path):
 
     model = DojoModel()
     for name, data in imports.items():
-        model.import_scan(data, {f"{name}:finding"})
+        model.import_scan(data, {f"{name}:finding"}, SARIF_DRIVER.get(name))
     # A second lap of one tool that now reports nothing closes only its own findings.
-    for name in NEW_TOOLS:
+    for name in (*NEW_TOOLS, "dotnet-analyzers"):
         if name == "syft":
             continue
-        model.import_scan(imports[name], set())
+        model.import_scan(imports[name], set(), SARIF_DRIVER.get(name))
         assert f"{name}:finding" not in model.open
         assert {k for k in model.open} == {f"{n}:finding" for n in imports if n != name and f"{n}:finding" in model.open}
-        model.import_scan(imports[name], {f"{name}:finding"})
+        model.import_scan(imports[name], {f"{name}:finding"}, SARIF_DRIVER.get(name))
     assert set(model.open) == {f"{n}:finding" for n in imports}
 
 
 def test_every_import_has_its_own_test_type_so_closing_stays_inside_one_tool():
-    identities = [DojoModel.test_type({"scan_type": s.scan_type, "test_title": s.test_title}) for s in tools.TOOLS if s.scan_type]
+    identities = [
+        DojoModel.test_type({"scan_type": s.scan_type}, SARIF_DRIVER.get(s.name)) for s in tools.TOOLS if s.scan_type
+    ]
     assert len(identities) == len(set(identities))
-    # The one SARIF tool that exists today (dotnet-analyzers) and zizmor must not share a test type.
-    assert tools.spec("zizmor").test_title != tools.spec("dotnet-analyzers").test_title
+    assert set(SARIF_DRIVER) == {s.name for s in tools.TOOLS if s.scan_type == "SARIF"}  # a new SARIF tool must be added above
+
+
+def test_sarif_reports_with_the_same_driver_name_would_share_a_test_type():
+    """The failure this guards against: DefectDojo scopes by driver name, not by the title of the import."""
+    data = {"scan_type": "SARIF", "close_old_findings": "true", "test_title": "zizmor"}
+    model = DojoModel()
+    model.import_scan(data, {"dotnet:finding"}, "same driver")
+    model.import_scan({**data, "test_title": "dotnet-analyzers"}, set(), "same driver")
+    assert model.open == {}
+
+
+def test_sarif_driver_names_of_zizmor_and_dotnet_differ(tmp_path):
+    for index, doc in enumerate([ROSLYN_SARIF]):
+        (tmp_path / f"{index}.sarif").write_text(json.dumps(doc))
+    merged = tmp_path / "dotnet-analyzers.sarif"
+    assert reports.merge_sarif(sorted(tmp_path.glob("[0-9].sarif")), merged) == 1
+    dotnet = set(driver_names(json.loads(merged.read_text())))
+    zizmor = set(driver_names(ZIZMOR_SARIF))
+    assert dotnet == {"Microsoft (R) Visual C# Compiler"} and zizmor == {"zizmor"}
+    assert dotnet.isdisjoint(zizmor)
+    # the test type DefectDojo derives from each report
+    types = {DojoModel.test_type({"scan_type": "SARIF"}, name) for name in (*dotnet, *zizmor)}
+    assert types == {"Microsoft (R) Visual C# Compiler Scan (SARIF)", "zizmor Scan (SARIF)"}
 
 
 # ----------------------------------------------------------------------------- offline switch (D2)
@@ -415,6 +489,108 @@ def test_hadolint_empty_report_becomes_an_empty_list(tmp_path):
     ctx.compose.write = lambda: (ctx.raw / "hadolint.json").write_text("")
     out = tools.run_hadolint(ctx)
     assert out.status == "ok" and out.report.read_text().strip() == "[]"
+
+
+def dd_hadolint_severity(level):
+    """DefectDojo 3.5.300, dojo/tools/hadolint/parser.py:39-50: error -> Critical, warning -> High, anything else -> Info."""
+    return {"error": "Critical", "warning": "High"}.get(level, "Info")
+
+
+def hadolint_report(path, *entries):
+    path.write_text(json.dumps(list(entries)))
+    return path
+
+
+def hl(code, level, message="msg", line=3):
+    return {"code": code, "level": level, "message": message, "file": "Dockerfile", "line": line, "column": 1}
+
+
+def test_a_hadolint_style_rule_is_reported_as_info_and_never_blocks(tmp_path):
+    report = hadolint_report(tmp_path / "hadolint.json", hl("DL3018", "warning", "Pin versions in apk add"), hl("DL3059", "info"), hl("DL3000", "error", "Use absolute WORKDIR."))
+    counts = reports.normalize_hadolint(report)
+    by_code = {item["code"]: item for item in json.loads(report.read_text())}
+    for code in ("DL3018", "DL3000"):
+        assert by_code[code]["level"] == "info" and dd_hadolint_severity(by_code[code]["level"]) == "Info"
+    assert by_code["DL3059"]["level"] == "info" and by_code["DL3059"]["message"] == "msg"  # already Info: untouched
+    assert counts == {"security": 0, "style": 2, "unchanged": 1}
+
+
+def test_the_original_hadolint_level_is_kept_in_the_text_so_nothing_is_hidden(tmp_path):
+    report = hadolint_report(tmp_path / "hadolint.json", hl("DL3018", "warning", "Pin versions in apk add"), hl("DL3000", "error", "Use absolute WORKDIR."))
+    reports.normalize_hadolint(report)
+    by_code = {item["code"]: item for item in json.loads(report.read_text())}
+    assert by_code["DL3018"]["message"].startswith("Pin versions in apk add") and "hadolint level: warning, reported as Info: style rule" in by_code["DL3018"]["message"]
+    assert "hadolint level: error, reported as Info: style rule" in by_code["DL3000"]["message"]
+    assert by_code["DL3018"]["line"] == 3 and by_code["DL3018"]["file"] == "Dockerfile"  # location and identity are untouched
+
+
+def test_hadolint_security_rules_keep_the_level_that_blocks(tmp_path):
+    report = hadolint_report(
+        tmp_path / "hadolint.json",
+        hl("DL3002", "warning", "Last user should not be root."),
+        hl("DL3020", "error", "Use COPY instead of ADD"), hl("DL3064", "warning", "Potentially sensitive data"), hl("DL3026", "error", "registry"),
+    )
+    before = json.loads(report.read_text())
+    counts = reports.normalize_hadolint(report)
+    after = json.loads(report.read_text())
+    assert after == before and counts == {"security": 4, "style": 0, "unchanged": 0}
+    assert [dd_hadolint_severity(item["level"]) for item in after] == ["High", "Critical", "High", "Critical"]
+
+
+def test_dl3004_sudo_is_a_style_rule_because_no_security_source_calls_it_a_risk(tmp_path):
+    """Docker's best practices say to avoid sudo for its TTY and signal-forwarding behavior, which is reliability, not security."""
+    report = hadolint_report(tmp_path / "hadolint.json", hl("DL3004", "error", "Do not use sudo"))
+    assert reports.normalize_hadolint(report) == {"security": 0, "style": 1, "unchanged": 0}
+    assert json.loads(report.read_text())[0]["level"] == "info"
+
+
+def test_the_hadolint_security_allowlist_is_exactly_the_documented_one():
+    assert reports.HADOLINT_SECURITY_RULES == frozenset({"DL3002", "DL3020", "DL3026", "DL3064"})
+    rules = (ROOT / "docs" / "RULES.md").read_text()
+    for code in reports.HADOLINT_SECURITY_RULES:
+        assert f"https://github.com/hadolint/hadolint/wiki/{code}" in rules
+
+
+def test_hadolint_normalization_is_idempotent_and_ignores_entries_it_does_not_know(tmp_path):
+    report = hadolint_report(tmp_path / "hadolint.json", hl("DL3018", "warning"), "text", {"level": "warning"})
+    reports.normalize_hadolint(report)
+    once = report.read_text()
+    reports.normalize_hadolint(report)
+    assert report.read_text() == once and json.loads(once)[1:] == ["text", {"level": "warning"}]
+
+
+def test_run_hadolint_rewrites_the_report_before_the_import(tmp_path):
+    ctx = make_ctx(tmp_path, ["Dockerfile"])
+    ctx.compose.write = lambda: (ctx.raw / "hadolint.json").write_text(json.dumps([hl("DL3018", "warning"), hl("DL3002", "warning")]))
+    out = tools.run_hadolint(ctx)
+    items = {item["code"]: item for item in json.loads(out.report.read_text())}
+    assert out.status == "ok" and items["DL3018"]["level"] == "info" and items["DL3002"]["level"] == "warning"
+
+
+def test_a_lowered_hadolint_finding_is_reported_and_becomes_a_task_but_never_blocks():
+    """Owner decision: Hadolint style findings are reported and turned into tasks (like Medium), and never block."""
+    from fake_dojo import FakeDojo, finding
+
+    from labsec import report, tasks, triage
+
+    text = "DL3018 Pin versions in apk add (hadolint level: warning, reported as Info: style rule, not a Dockerfile security rule)"
+    lab = FakeDojo(
+        [
+            finding(1, "Info", text, file="Dockerfile", line=3, cwe=None, test=1, tags=[triage.TAG_TP]),
+            finding(2, "Info", text, file="Dockerfile", line=9, cwe=None, test=1),
+        ],
+        tests={1: {"title": "hadolint", "engagement": 10}},
+        engagements=[{"id": 10, "product": 1, "name": "main 20261117T100000Z", "branch_tag": "main"}],
+    )
+    data = report.build_report(lab, "demo")
+    assert data["counts"]["open_by_severity"]["info"] == 2 and data["counts"]["new_by_severity"]["info"] == 2
+    assert data["counts"]["blocking"] == {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+    assert data["blocked"] is False
+    assert "| Info | 2 | 2 | 0 |" in report.render_markdown(data)
+    views = tasks.true_positives(lab, "demo")
+    assert [v["severity"] for v in views] == ["Info"]
+    document, added, _ = tasks.merge_document(None, views)
+    assert added == [1] and "SEC-1 - Info" in document and "(blocks the PR)" not in document
 
 
 # ----------------------------------------------------------------------------- Syft

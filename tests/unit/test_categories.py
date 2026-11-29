@@ -64,6 +64,8 @@ def test_no_selection_means_every_tool_in_registry_order():
 
 def test_the_sonarqube_runner_serves_dotnet_analyzers_only_on_csharp():
     assert tools.runner_names(("sast",)) == {"opengrep", "eslint", "dotnet-analyzers"}
+    assert tools.runner_names(("quality",)) == {"sonarqube", "eslint"}  # ESLint feeds SonarQube external issues
+    assert tools.runner_names(("secrets",)) == {"gitleaks", "trufflehog"}
     assert tools.runner_names(("sast",), csharp=True) == {"opengrep", "eslint", "dotnet-analyzers", "sonarqube"}
     assert tools.runner_names(None) == set(ORDER)
 
@@ -153,7 +155,7 @@ def test_main_passes_the_option_to_the_scan(monkeypatch, tmp_path):
     [
         (["secrets"], ["gitleaks", "trufflehog"]),
         (["sast"], ["opengrep", "eslint"]),
-        (["quality"], ["sonarqube"]),
+        (["quality"], ["eslint", "sonarqube"]),
         (["sca"], ["trivy", "osv-scanner"]),
         (["iac"], ["trivy", "zizmor", "hadolint"]),
         (["container"], ["trivy"]),
@@ -165,7 +167,10 @@ def test_main_passes_the_option_to_the_scan(monkeypatch, tmp_path):
 def test_only_the_selected_tools_run(tmp_path, monkeypatch, capsys, categories, expected):
     code, out, lab, ran = lap(tmp_path, monkeypatch, categories, capsys=capsys)
     assert ran == [n for n in ORDER if n in expected]
-    assert [i["test_title"] for i in lab.imports] == [n for n in ran if n != "syft"]
+    imported = [n for n in ran if n != "syft"]
+    if categories == ["quality"]:
+        imported.remove("eslint")  # runs only so SonarQube keeps its external issues; its own report is not imported
+    assert [i["test_title"] for i in lab.imports] == imported
 
 
 def test_eslint_runs_before_sonarqube_when_both_are_selected(tmp_path, monkeypatch, capsys):
@@ -189,6 +194,64 @@ def test_sonarqube_without_eslint_adds_no_external_issues_report(tmp_path):
     outcomes = tools.run_sonar(ctx)
     assert [o.name for o in outcomes] == ["sonarqube"] and outcomes[0].status == "ok"
     assert not any("externalIssuesReportPaths" in part for part in calls[0])
+
+
+def quality_lap(tmp_path, monkeypatch, capsys, *, eslint_status="ok", lab=None):
+    """`--category quality` with the real SonarQube runner on a recording compose: what does the scanner receive?"""
+    calls, lab = [], lab or h.FakeDojoLab()
+    h.install(monkeypatch, lab, reports_dir=tmp_path, findings_by_tool={})
+    ran = []
+
+    class Compose:
+        def __init__(self, paths, known=()):
+            pass
+
+        def run_tool(self, service, command, **kw):
+            calls.append(list(command))
+            return RunResult(0, "")
+
+    class Sonar(h.FakeSonar):
+        def wait_for_analysis(self, *a, **k):
+            return None
+
+        def export_for_dojo(self, slug):
+            return {"findings": []}
+
+    def eslint(ctx):
+        ran.append("eslint")
+        if eslint_status == "failed":
+            return tools.ToolOutcome("eslint", "failed", reason="exit 2: boom")
+        (ctx.raw / "eslint-sonar.json").write_text("{}")
+        report = tmp_path / "eslint.json"
+        report.write_text(json.dumps({"findings": []}))
+        return tools.ToolOutcome("eslint", "ok", report=report, scan_type="ESLint Scan", test_title="eslint")
+
+    def sonar(ctx):
+        ran.append("sonarqube")
+        return tools.run_sonar(ctx)
+
+    monkeypatch.setattr(pipeline, "Compose", Compose)
+    monkeypatch.setattr(pipeline, "SonarClient", lambda url, token=None: Sonar())
+    monkeypatch.setattr(tools, "runners", lambda: [("eslint", eslint), ("sonarqube", sonar)])
+    code = pipeline.run_scan(str(h.make_project(tmp_path)), as_json=True, branch_arg="main", paths=h.make_paths(tmp_path), categories=["quality"])
+    return code, json.loads(capsys.readouterr().out), lab, ran, calls
+
+
+def test_quality_alone_runs_eslint_so_sonar_keeps_its_external_issues(tmp_path, monkeypatch, capsys):
+    code, data, lab, ran, calls = quality_lap(tmp_path, monkeypatch, capsys)
+    assert ran == ["eslint", "sonarqube"]
+    assert any(part == "-Dsonar.externalIssuesReportPaths=/out/eslint-sonar.json" for part in calls[0])
+    assert [i["test_title"] for i in lab.imports] == ["sonarqube"]  # no ESLint import: the category was not selected
+    rows = {t["name"]: t for t in data["tools"]}
+    assert rows["eslint"] == {"name": "eslint", "status": "skipped", "findings": 0, "reason": "category not selected"}
+    assert rows["sonarqube"]["status"] == "ok" and code == 0 and data["partial"] is True
+
+
+def test_quality_alone_surfaces_an_eslint_failure_instead_of_closing_its_sonar_issues_silently(tmp_path, monkeypatch, capsys):
+    code, data, lab, ran, calls = quality_lap(tmp_path, monkeypatch, capsys, eslint_status="failed")
+    rows = [t for t in data["tools"] if t["name"] == "eslint"]
+    assert len(rows) == 1 and rows[0]["status"] == "failed" and "exit 2: boom" in rows[0]["reason"]
+    assert not any("externalIssuesReportPaths" in part for part in calls[0]) and code == 3
 
 
 def test_trivy_runs_whole_when_only_iac_or_container_is_selected_and_says_so(tmp_path, monkeypatch, capsys):
@@ -317,7 +380,7 @@ def test_a_partial_run_imports_only_the_selected_tools_and_closes_nothing_else(t
 
 
 def test_a_partial_run_that_selects_iac_never_closes_the_dotnet_sarif_findings(tmp_path, monkeypatch, capsys):
-    lab = h.FakeDojoLab([{"id": 9, "severity": "High", "title": "x", "tool": "dotnet-analyzers", "kind": "dotnet-analyzers"}])
+    lab = h.FakeDojoLab([{"id": 9, "severity": "High", "title": "x", "tool": "dotnet-analyzers", "kind": h.FakeDojoLab.test_type("SARIF", "dotnet-analyzers")}])
     code, out, lab, ran = lap(tmp_path, monkeypatch, ["iac"], lab=lab, capsys=capsys)
     assert 9 in lab.open and lab.closed == []
 

@@ -25,7 +25,8 @@ class FakeSonar:
 
 
 class FakeDojoLab:
-    """DefectDojo as the pipeline sees it. Import closes old findings per test type (SARIF: per title), like 3.5.300."""
+    """DefectDojo as the pipeline sees it. Import closes old findings per test type like 3.5.300: a SARIF report's test
+    type is "<driver name> Scan (SARIF)", taken from the report (dojo/tools/sarif/parser.py get_tests), not from the title."""
 
     def __init__(self, open_findings=()):
         self.open = {fid: dict(f) for fid, f in ((f["id"], f) for f in open_findings)}  # id -> {tool, severity, ...}
@@ -36,9 +37,12 @@ class FakeDojoLab:
     def check(self):
         return None
 
-    @staticmethod
-    def test_type(scan_type, title):
-        return title if scan_type == "SARIF" else scan_type
+    # Driver names of the SARIF tools, as their real reports carry them (tests/unit/test_new_tools.py ZIZMOR_SARIF, ROSLYN_SARIF).
+    SARIF_DRIVER = {"zizmor": "zizmor", "dotnet-analyzers": "Microsoft (R) Visual C# Compiler"}
+
+    @classmethod
+    def test_type(cls, scan_type, title):
+        return f"{cls.SARIF_DRIVER[title]} Scan (SARIF)" if scan_type == "SARIF" else scan_type
 
     def import_scan(self, *, scan_type, file_path, product, engagement, test_title, branch, commit, build_id):
         kind = self.test_type(scan_type, test_title)

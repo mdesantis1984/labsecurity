@@ -106,11 +106,39 @@ def test_the_reason_is_redacted_in_the_note():
     assert "hunter2" not in d.notes_store[1][0]["entry"]
 
 
-def test_accepted_marking_is_idempotent_and_makes_no_requests():
+def test_marking_an_already_marked_finding_says_already_false_positive_and_writes_nothing():
     d, runner = lab(), clean_evidence()
     mark(d, runner=runner)
+    writes, requests = len(d.writes()), len(runner.http.requests)
     again = mark(d, runner=runner)
-    assert again["changed"] is False and again["outcome"] == "accepted" and len(d.notes_store[1]) == 1
+    assert again["changed"] is False and again["outcome"] == "already_false_positive" and again["legacy"] is False
+    assert len(d.notes_store[1]) == 1 and len(d.writes()) == writes and len(runner.http.requests) == requests
+    assert "no change" in triage.render_mark_text(again) and "already a false positive" in triage.render_mark_text(again)
+
+
+def test_a_legacy_mark_tells_the_user_to_unmark_and_mark_again_to_get_evidence():
+    d = legacy_lab()
+    before = copy.deepcopy(d.store)
+    again = mark(d, 7, label="rule_misfire")
+    assert again["outcome"] == "already_false_positive" and again["changed"] is False and again["legacy"] is True
+    assert d.store == before and d.writes() == []
+    text = triage.render_mark_text(again)
+    assert "labsec unmark-fp 7" in text and "labsec mark-fp 7" in text and "no evidence" in text
+    assert text.index("unmark-fp 7") < text.index("mark-fp 7 --justification")
+
+
+def test_a_false_positive_set_by_a_person_in_the_ui_is_never_overwritten_by_mark_fp():
+    d = legacy_lab()
+    before = copy.deepcopy(d.store)
+    again = mark(d, 11)
+    assert again["outcome"] == "already_false_positive" and again["changed"] is False and d.store == before and d.writes() == []
+
+
+def test_cli_already_false_positive_exits_0_and_says_so_in_json(cli_lab, capsys):
+    assert run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire")[0] == 0
+    code, out, err = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire", "--json")
+    data = json.loads(out)
+    assert code == 0 and data["outcome"] == "already_false_positive" and data["changed"] is False
 
 
 # ----------------------------------------------------------------------------- proposed
@@ -285,9 +313,10 @@ class Tty:
         return self.text
 
 
-def as_human(monkeypatch, answer):
+def as_human(monkeypatch, answer, asked=None):
+    """A person at a terminal: stdin and stdout are TTYs and the answer comes from the controlling terminal (/dev/tty)."""
     monkeypatch.setattr(commands, "_interactive", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+    monkeypatch.setattr(commands, "_tty_answer", lambda prompt, path=None: (asked.append(prompt) if asked is not None else None) or answer)
 
 
 def test_approve_fp_refuses_without_a_terminal_and_changes_nothing(proposed, capsys, monkeypatch):
@@ -321,7 +350,7 @@ def test_approve_fp_with_the_wrong_id_typed_changes_nothing(proposed, capsys, mo
 
 
 def test_approve_fp_applies_the_false_positive_after_the_human_types_the_id(proposed, capsys, monkeypatch):
-    monkeypatch.setenv("LABSEC_ACTOR", "marco")
+    monkeypatch.setenv("LABSEC_ACTOR", "reviewer")
     as_human(monkeypatch, "2")
     code, out, err = run(capsys, "approve-fp", "2")
     stored = proposed.store[2]
@@ -329,16 +358,15 @@ def test_approve_fp_applies_the_false_positive_after_the_human_types_the_id(prop
     assert stored["false_p"] is True and stored["active"] is False
     assert TAG_FP in stored["tags"] and TAG_FP_PROPOSED not in stored["tags"] and TAG_CONFIRM not in stored["tags"]
     note = proposed.notes_store[2][-1]["entry"]
-    assert f"approved by marco on {TODAY}" in note and f"Review by: {REVIEW}" in note
-    assert "approved by marco" in out and "#2" in out
+    assert f"approved by reviewer on {TODAY}" in note and f"Review by: {REVIEW}" in note
+    assert "approved by reviewer" in out and "#2" in out
     assert triage.reason_of(proposed, 2) == REASON
     assert [f["id"] for f in triage.list_findings(proposed, "demo", view="blocking")["findings"]] == [5]
 
 
 def test_approve_fp_shows_the_proposal_to_the_human_before_asking(proposed, capsys, monkeypatch):
     asked = []
-    monkeypatch.setattr(commands, "_interactive", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "2")
+    as_human(monkeypatch, "2", asked)
     code, out, _ = run(capsys, "approve-fp", "2")
     assert code == 0 and "rule_misfire" in out and REASON in out and "severity High" in out
     assert asked and "2" in asked[0]
@@ -349,6 +377,81 @@ def test_approve_fp_uses_the_os_user_when_no_actor_is_set(proposed, capsys, monk
     as_human(monkeypatch, "2")
     run(capsys, "approve-fp", "2")
     assert f"approved by osuser on {TODAY}" in proposed.notes_store[2][-1]["entry"]
+
+
+def test_approve_fp_reads_the_typed_id_from_the_controlling_terminal_not_stdin(proposed, capsys, monkeypatch):
+    """A pty on stdin and stdout is not enough: the confirmation is read from /dev/tty, and refused if it cannot be opened."""
+    monkeypatch.setattr(commands, "_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "2")  # what an agent driving a pty could feed
+    monkeypatch.setattr(sys, "stdin", Tty(True, "2\n"))
+    monkeypatch.setattr(commands, "TTY_PATH", "/nonexistent/labsec-tty")
+    before = copy.deepcopy(proposed.store)
+    code, out, err = run(capsys, "approve-fp", "2")
+    assert code == 1 and "/nonexistent/labsec-tty" in err and "cannot be opened" in err
+    assert proposed.store == before
+
+
+def test_the_terminal_answer_is_read_from_the_device_and_the_prompt_is_written_to_it():
+    import os
+    import pty
+
+    master, slave = pty.openpty()
+    try:
+        os.write(master, b"  2 \n")
+        answer = commands._tty_answer("Type the id: ", path=os.ttyname(slave))
+        assert answer == "2"
+        assert b"Type the id: " in os.read(master, 4096)
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_the_terminal_answer_refuses_when_the_device_cannot_be_opened(tmp_path):
+    with pytest.raises(UsageError) as error:
+        commands._tty_answer("x", path=str(tmp_path / "no-such-tty"))
+    assert "cannot be opened" in str(error.value)
+
+
+def test_the_approval_note_records_the_os_user_besides_the_actor(proposed, capsys, monkeypatch):
+    monkeypatch.setattr("getpass.getuser", lambda: "osuser")
+    monkeypatch.setenv("LABSEC_ACTOR", "reviewer")
+    as_human(monkeypatch, "2")
+    assert run(capsys, "approve-fp", "2")[0] == 0
+    note = proposed.notes_store[2][-1]["entry"]
+    assert f"approved by reviewer on {TODAY}" in note and "OS user: osuser" in note
+    # without LABSEC_ACTOR the OS user is the approver and is still spelled out as such
+    other = proposed
+    other.store[2].update(false_p=False, active=True, tags=[TAG_CONFIRM, TAG_FP_PROPOSED])
+    monkeypatch.delenv("LABSEC_ACTOR")
+    assert run(capsys, "approve-fp", "2")[0] == 0
+    assert f"approved by osuser on {TODAY}" in other.notes_store[2][-1]["entry"] and "OS user: osuser" in other.notes_store[2][-1]["entry"]
+
+
+def test_approve_fp_reruns_the_checks_and_prints_them_before_asking(proposed, capsys, monkeypatch):
+    asked = []
+    as_human(monkeypatch, "2", asked)
+    code, out, err = run(capsys, "approve-fp", "2")
+    assert code == 0 and "checked again just now" in out
+    assert "trufflehog=pass" in out  # every check that applies to this finding, as at marking time
+    assert out.index("checked again just now") < out.index("false positive APPROVED") and len(asked) == 1
+
+
+def test_approve_fp_refuses_with_exit_2_when_a_check_now_rejects_the_claim(proposed, capsys, monkeypatch):
+    class Rejecting:
+        def check(self, dojo, finding, label, url):
+            return [evidence.Check("osv", "rejected", "the advisory lists the component version as affected", "https://osv.dev/vulnerability/X")]
+
+    monkeypatch.setitem(proposed.holder, "ev", Rejecting())
+    asked = []
+    as_human(monkeypatch, "2", asked)
+    before = copy.deepcopy(proposed.store)
+    writes = len(proposed.writes())
+    code, out, err = run(capsys, "approve-fp", "2")
+    assert code == 2 and asked == [] and proposed.store == before and len(proposed.writes()) == writes
+    assert "approval refused" in err and "osv:" in err and "https://osv.dev/vulnerability/X" in err
+    code, out, err = run(capsys, "approve-fp", "2", "--json")
+    data = json.loads(out)
+    assert code == 2 and data["outcome"] == "rejected" and data["changed"] is False and data["action"] == "approve-fp"
 
 
 def test_approve_fp_only_works_on_proposals(cli_lab, capsys, monkeypatch):
@@ -391,8 +494,9 @@ def test_the_approval_function_is_only_reachable_after_the_terminal_check():
     assert len(calls) == 1
     function = next(f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and any(c in ast.walk(f) for c in calls))
     text = ast.get_source_segment(source, function)
-    assert text.index("_interactive()") < text.index("approve_false_positive") and "input(" in text
-    assert "environ" not in text
+    assert text.index("_interactive()") < text.index("_tty_answer(") < text.index("approve_false_positive")
+    names = {n.id for n in ast.walk(function) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(function) if isinstance(n, ast.Attribute)}
+    assert not names & {"input", "environ", "getenv", "stdin"}  # the answer comes from _tty_answer only, nothing from the environment
 
 
 # ----------------------------------------------------------------------------- reject-fp

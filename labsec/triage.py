@@ -286,6 +286,15 @@ def approver() -> str:
     return " ".join(name.split())[:60]
 
 
+def os_user() -> str:
+    """The operating-system account that ran the command; recorded next to the self-declared `LABSEC_ACTOR`."""
+    try:
+        name = getpass.getuser()
+    except Exception:  # noqa: BLE001 - no passwd entry: say so instead of failing the approval
+        name = "unknown"
+    return " ".join(name.split())[:60]
+
+
 def review_date(today: str | None = None) -> str:
     base = datetime.strptime(today or _today(), "%Y-%m-%d")
     return (base + timedelta(days=ev.REVIEW_DAYS)).strftime("%Y-%m-%d")
@@ -332,8 +341,11 @@ def mark_false_positive(
     _refuse_if_risk_accepted(finding)
     tags = finding.get("tags") or []
     extra = {"justification": label, "evidence_url": url, "reason": clean}
-    if finding.get("false_p") and TAG_FP in tags:
-        return _result(dojo, finding, "mark-fp", False, outcome="accepted", checks=[], review_by=None, **extra)
+    if finding.get("false_p"):
+        # Already a false positive (by LabSecurity, a legacy mark or a person in the UI): nothing is written or queried.
+        # A mark of ours without a recorded justification is legacy: it has no evidence behind it.
+        legacy = TAG_FP in tags and _from_notes(_notes_of(dojo, finding_id))["justification"] is None
+        return _result(dojo, finding, "mark-fp", False, outcome="already_false_positive", legacy=legacy, checks=[], review_by=None, **extra)
     if TAG_FP_PROPOSED in tags and not finding.get("false_p"):
         return _result(dojo, finding, "mark-fp", False, outcome="proposed", checks=[], review_by=None, reasons=[], **extra)
     checks = (runner or ev.Evidence()).check(dojo, finding, label, url)
@@ -372,7 +384,10 @@ def approve_false_positive(dojo: DojoClient, finding_id: int, who: str | None = 
     review_by = review_date()
     dojo.add_note(
         finding_id,
-        redact(f"LabSecurity {_today()}: false-positive proposal approved by {name} on {_today()}. Review by: {review_by}. Revert with: labsec unmark-fp {finding_id}"),
+        redact(
+            f"LabSecurity {_today()}: false-positive proposal approved by {name} on {_today()}. OS user: {os_user()}. "
+            f"Review by: {review_by}. Revert with: labsec unmark-fp {finding_id}"
+        ),
     )
     payload = {"false_p": True, "active": False, "tags": _tags_after(finding, add=[TAG_FP], remove=[TAG_FP_PROPOSED, TAG_CONFIRM, TAG_TP])}
     if finding.get("verified"):
@@ -380,6 +395,47 @@ def approve_false_positive(dojo: DojoClient, finding_id: int, who: str | None = 
     dojo.update_finding(finding_id, payload)
     updated = {**finding, "false_p": True, "active": False, "tags": payload["tags"]}
     return _result(dojo, updated, "approve-fp", True, approved_by=name, review_by=review_by)
+
+
+def recheck_proposal(dojo: DojoClient, finding_id: int, runner=None) -> dict:
+    """Run the evidence checks again for a proposal, with the label and evidence URL its note recorded, so the human sees
+    today's answer before approving. `outcome` is `rejected` when a check now contradicts the claim."""
+    data = proposal(dojo, finding_id)
+    label = data["justification"]
+    if not label:
+        raise UsageError(f"finding {finding_id} has no recorded justification: run `labsec mark-fp {finding_id} --justification ...` again before approving")
+    label = ev.validate_justification(label)
+    finding = _load(dojo, finding_id)
+    checks = (runner or ev.Evidence()).check(dojo, finding, label, data["evidence_url"])
+    decision = ev.decide(finding.get("severity"), checks)
+    return {
+        "finding": data["finding"],
+        "justification": label,
+        "outcome": "rejected" if decision.outcome == "rejected" else "proposed",
+        "checks": [c.as_dict() for c in checks],
+        "reasons": list(decision.reasons) if decision.outcome == "rejected" else [],
+    }
+
+
+def recheck_result(recheck: dict) -> dict:
+    """The `labsec.mark/v1` answer of an approval refused because a check now rejects the claim."""
+    return {"schema": MARK_SCHEMA, "action": "approve-fp", "changed": False, "outcome": "rejected", **{k: recheck[k] for k in ("justification", "checks", "reasons", "finding")}}
+
+
+def render_recheck_text(recheck: dict) -> str:
+    shown = [ev.Check(**c).line() for c in recheck["checks"] if c["status"] != "not_applicable"]
+    return "  checked again just now: " + ("; ".join(shown) if shown else "no check applies")
+
+
+def render_recheck_refusal(recheck: dict) -> str:
+    item = recheck["finding"]
+    lines = [f"approval refused: #{item['id']} {item['severity']} {where(item)} {item['title']}", render_recheck_text(recheck)]
+    for check in recheck["checks"]:
+        if check["status"] == "rejected":
+            source = f" <{check['source']}>" if check.get("source") else ""
+            lines.append(f"  {check['name']}: {check['detail']}{source}")
+    lines.append("nothing was changed in DefectDojo; run `labsec reject-fp <id> --note \"...\"` to withdraw the proposal")
+    return "\n".join(lines)
 
 
 def reject_false_positive(dojo: DojoClient, finding_id: int, note: str | None) -> dict:
@@ -475,6 +531,16 @@ def render_mark_text(result: dict) -> str:
         return "\n".join(lines)
     if action == "reject-fp":
         return "\n".join([f"{verbs[action]}: {base}", f"triage={item['triage']} | {item['url']}", f"note: {result['note']}"])
+    if action == "mark-fp" and result.get("outcome") == "already_false_positive":
+        lines = [f"no change (already a false positive): {base}", f"triage={item['triage']} | {item['url']}"]
+        if result.get("legacy"):
+            lines.append(
+                "this mark has no evidence recorded (legacy): to re-check it, run "
+                f"`labsec unmark-fp {item['id']}` and then `labsec mark-fp {item['id']} --justification ...`"
+            )
+        else:
+            lines.append(f"to re-check it, run `labsec unmark-fp {item['id']}` and then `labsec mark-fp {item['id']} --justification ...` again")
+        return "\n".join(lines)
     verb = verbs[action] if result["changed"] else f"no change ({verbs[action]} already applied)"
     lines = [f"{verb}: {base}", f"triage={item['triage']} | {item['url']}"]
     if result.get("reason") and result["changed"]:
@@ -612,5 +678,5 @@ def render_fp_review_text(data: dict) -> str:
     for item in data["legacy"]:
         lines.append(f"#{item['id']} {item['severity']} {where(item)} legacy, no evidence: {item['reason'] or 'no reason recorded'}")
     if data["review_due"] or data["legacy"]:
-        lines.append("re-check each one; revert with `labsec unmark-fp <id>` or mark it again with `labsec mark-fp <id> --justification ...`")
+        lines.append("re-check each one: `labsec unmark-fp <id>` first, then `labsec mark-fp <id> --justification ...` (mark-fp on a finding that is still a false positive changes nothing)")
     return "\n".join(lines)

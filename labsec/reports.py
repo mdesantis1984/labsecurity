@@ -105,6 +105,39 @@ def normalize_osv(path: Path) -> int:
     return packages
 
 
+# Hadolint rules that keep their level (and so block) because their official rule page describes a security risk; the
+# justification of each one, with its URL, is in docs/RULES.md. Every other Hadolint rule is a style or maintenance rule.
+HADOLINT_SECURITY_RULES = frozenset({"DL3002", "DL3020", "DL3026", "DL3064"})
+# DefectDojo 3.5.300 (dojo/tools/hadolint/parser.py:39-50) maps error -> Critical, warning -> High and any other level ->
+# Info. No level maps to Medium, so style rules are reported with the highest level below High: `info`.
+HADOLINT_STYLE_LEVEL = "info"
+_HADOLINT_BLOCKING_LEVELS = frozenset({"error", "warning"})
+
+
+def normalize_hadolint(path: Path) -> dict[str, int]:
+    """Lower the level of Hadolint's style rules so that only the security rules can block.
+
+    The original level stays in the message ("hadolint level: warning, reported as Info: style rule"), so nothing is hidden.
+    Returns how many findings were `security` (kept), `style` (lowered) and `unchanged` (already below High)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    counts = {"security": 0, "style": 0, "unchanged": 0}
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("code"), str):
+            continue
+        level = item.get("level")
+        if item["code"] in HADOLINT_SECURITY_RULES:
+            counts["security"] += 1
+        elif level in _HADOLINT_BLOCKING_LEVELS:
+            note = f"(hadolint level: {level}, reported as Info: style rule, not a Dockerfile security rule)"
+            item["message"] = f"{item.get('message', '')} {note}".strip()
+            item["level"] = HADOLINT_STYLE_LEVEL
+            counts["style"] += 1
+        else:
+            counts["unchanged"] += 1
+    _write_json(path, data)
+    return counts
+
+
 def sarif_level(rule_id: str) -> str:
     """SARIF level (and so DefectDojo severity) of a security rule: error=High, warning=Medium, note=Low."""
     if rule_id in HIGH_RULES:
