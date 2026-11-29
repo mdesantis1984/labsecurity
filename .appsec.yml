@@ -1,0 +1,9 @@
+# LabSecurity scanning its own repository.
+# tests/rules and tests/rules-optin hold code with planted flaws: they exist to prove each rule fires, and
+# tests/rules (uv run pytest tests/rules) already asserts every expected finding there. They have no .csproj, so the
+# C# step cannot build them. Upstream tools exclude such folders the same way: Semgrep's default .semgrepignore skips
+# /tests and /test, and Trivy documents --skip-dirs for test data. Everything else, including the rest of tests/, is scanned.
+name: labsecurity
+exclude:
+  - "tests/rules/**"
+  - "tests/rules-optin/**"
