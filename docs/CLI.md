@@ -17,10 +17,11 @@ bin/labsec findings <project> [--new|--open|--blocking] [--severity critical,hig
                               [--limit N] [--untriaged] [--run latest] [--json]          labsec.findings/v1 (docs/TRIAGE.md)
 bin/labsec report <project> [--run latest] [--pr-body] [--out DIR] [--no-save] [--json]  labsec.report/v1
 bin/labsec mark-fp <dd-id> --justification <label> --reason "<file:line> - why"
-                           [--evidence-url https://...] [--json]                         labsec.mark/v1 (docs/TRIAGE.md)
+                           [--evidence-url https://...] [--source https://... --quote "<exact text>"]...
+                           [--json]                                                      labsec.mark/v1 (docs/TRIAGE.md)
 bin/labsec approve-fp <dd-id> [--json]      # HUMAN ONLY, reads /dev/tty; re-checks first  labsec.mark/v1
 bin/labsec reject-fp <dd-id> --note "why" [--json]                                       labsec.mark/v1
-bin/labsec fp-review [<project>] [--json]                                                labsec.fp-review/v1
+bin/labsec fp-review [<project>] [--json]          # past review, legacy, auto-accepted C/H   labsec.fp-review/v1
 bin/labsec unmark-fp <dd-id> [--json]                                                    labsec.mark/v1
 bin/labsec mark <dd-id> (--true-positive [--note T] | --to-confirm) [--json]             labsec.mark/v1
 bin/labsec tasks <project> [--out F | --feature-doc F] [--dry-run] [--json]              labsec.tasks/v1
@@ -31,6 +32,10 @@ bin/labsec verify-closed <project> <dd-id...> [--json]                          
 Query and triage commands read the DefectDojo API only. Failures with `--json` print `{"schema": "labsec.error/v1", "error": "...", "exit_code": N}`.
 Exit codes: `gate` as below (0 PASS, 1 cannot start, 2 findings, 3 lab/tool failure); `findings`, `report`, `mark*`, `approve-fp`, `reject-fp`, `fp-review`, `tasks`: 0 ok,
 1 usage or invalid input (for `mark-fp`, also a missing or unknown `--justification`), 3 lab or DefectDojo failure; `verify-closed` and `tasks --close`: 2 when a finding is not mitigated; `mark-fp`: 2 when the evidence checks reject the claim.
+`mark-fp --source URL --quote TEXT` (repeatable, in pairs): a Critical/High false positive is accepted without a human only
+with at least two sources on different registrable domains, each fetched over https with a 2xx answer and containing its
+quote, and clean automatic checks; otherwise it is `proposed`. `--evidence-url` keeps working. See
+[TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-two-independent-sources).
 Nothing in LabSecurity sets `risk_accepted`: accepting a risk is a human decision.
 
 ## Exit codes

@@ -34,8 +34,10 @@ writes nothing to it.
   vulnerable_code_not_in_execute_path, vulnerable_code_cannot_be_controlled_by_adversary,
   inline_mitigations_already_exist, test_only, generated_code or rule_misfire. The labels
   vulnerable_code_cannot_be_controlled_by_adversary and inline_mitigations_already_exist also need `--evidence-url https://...`. The answer is `accepted` (done), `proposed` or `rejected`
-  (exit 2, nothing written; read which check failed and do not argue with it). Every Critical or High claim is only
-  `proposed`: stop there and tell the human to run `labsec approve-fp <id>` in a terminal. Never run `approve-fp`
+  (exit 2, nothing written; read which check failed and do not argue with it). A Critical or High claim is accepted
+  only with at least two `--source <https url> --quote "<exact text>"` pairs from official documentation on different
+  domains, which you fetched and read first (LabSecurity fetches them again and checks the quote); you decide only
+  through this command and never fake a terminal. When it stays `proposed`: stop there and tell the human to run `labsec approve-fp <id>` in a terminal. Never run `approve-fp`
   yourself, never look for a way around it, and never try again with another label to get past a rejection. To withdraw a
   proposal use `labsec reject-fp <id> --note "<why>"`.
 - Never claim as a false positive a secret that TruffleHog verified (it is live: report it and ask to rotate it) or a

@@ -17,7 +17,7 @@ LabSecurity brings open analyzers, a central findings database, and triage rules
 - **TruffleHog** sends each candidate credential only to the provider that issued it, to test whether it is still live.
 - **OSV-Scanner** sends package names and versions to `api.osv.dev`.
 - **Trivy** downloads its vulnerability database on every run.
-- **`labsec mark-fp`** sends only public CVE/GHSA ids to CISA KEV, FIRST EPSS and OSV, plus the evidence URL you type; never code, paths or project names.
+- **`labsec mark-fp`** sends only public CVE/GHSA ids to CISA KEV, FIRST EPSS and OSV, plus the evidence URL and the `--source` pages you cite (fetched to check the quote); never code, paths or project names.
 
 `LABSEC_OFFLINE=1` turns off the traffic of TruffleHog, OSV-Scanner and the `mark-fp` checks (every claim is then only proposed). It does **not** cover Trivy: it still downloads its database. Opengrep, ESLint, Gitleaks, zizmor, Hadolint and Syft have no network.
 
@@ -57,8 +57,12 @@ full lap through `labsec gate` answers PASS before a pull request.
 
 Marking a false positive is a claim, not a verdict. `labsec mark-fp` needs one of eight OpenVEX-style justification labels
 and a `file:line` reason, then checks the claim against public data (CISA KEV, FIRST EPSS, OSV, and DefectDojo itself). The
-result is *accepted* (Medium, Low and Info with clean checks), *proposed* (every Critical and High, or any check that
-cannot answer) or *rejected* (a check contradicts the claim). A proposal keeps blocking until a person runs
+result is *accepted* (Medium, Low and Info with clean checks; Critical and High with clean checks **and** at least two
+`--source`/`--quote` pairs on different domains, for example the official Python and Docker documentation, which LabSecurity
+fetches and searches for the quoted text), *proposed* (a Critical or High without two verified sources, or any check
+that cannot answer: KEV, a high EPSS, a source that fails, no network) or *rejected* (a check contradicts the claim). An
+auto-accepted Critical or High is recorded in DefectDojo with its sources, quotes and actor, listed by `labsec fp-review`
+and reverted with `labsec unmark-fp`. A proposal keeps blocking until a person runs
 `labsec approve-fp <id>` in a terminal. It is a guardrail against accidental or scripted approval, not a security boundary: a program that
 opens its own terminal can pass it, which is why the approval note records the operating-system account. From `mark-fp` only public identifiers leave the machine (see the list of what leaves it, above). Details in
 [docs/TRIAGE.md](docs/TRIAGE.md); the sources behind the design are quoted in

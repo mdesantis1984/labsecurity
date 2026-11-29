@@ -25,7 +25,8 @@ Blocking (assumption A1): every open (active, not duplicate) Critical/High findi
 ```bash
 labsec findings <project> [--new|--open|--blocking] [--severity critical,high] [--limit N] [--untriaged] [--run latest] [--json]
 labsec report   <project> [--run latest] [--pr-body] [--out DIR] [--no-save] [--json]
-labsec mark-fp  <dd-id> --justification <label> --reason "<file:line> - why" [--evidence-url https://...] [--json]
+labsec mark-fp  <dd-id> --justification <label> --reason "<file:line> - why" [--evidence-url https://...]
+                [--source https://... --quote "<exact text>"]... [--json]
 labsec approve-fp <dd-id> [--json]           # HUMAN ONLY: needs an interactive terminal
 labsec reject-fp  <dd-id> --note "why" [--json]
 labsec fp-review [<project>] [--json]
@@ -38,7 +39,7 @@ labsec verify-closed <project> <dd-id...> [--json]
 
 - `findings`: `--open` (default) is every active finding of the product; `--new` is the findings first seen in the chosen run; `--blocking` is the gate set. Default `--limit` 50; the output says how many more exist.
 - `report`: markdown with counts by severity, new Critical/High (`file:line`, one-line explanation, DD link), what blocks, items to confirm, false positives with their reasons, and the DefectDojo engagement link. `--pr-body` is the PR description variant: it omits the path of credential findings (it only counts them). Every `report` run also saves `report.json`, `report.md` and `pr-body.md` under `<data root>/reports/<repo>-<hash>/<UTC timestamp>/` and prints that path (see [PLATFORMS.md](PLATFORMS.md)); `--out DIR` changes the folder, `--no-save` disables saving.
-- `mark-fp`: a claim, not a verdict. It needs a closed `--justification` label, a reason with a `file:line` and an explanation (10 to 500 characters in total), and passes public evidence checks (see "False positives: evidence, outcomes and approval"). `unmark-fp` reverts only marks made by LabSecurity (tag `labsec-fp`) and re-activates the finding.
+- `mark-fp`: a claim, not a verdict. It needs a closed `--justification` label, a reason with a `file:line` and an explanation (10 to 500 characters in total), and passes public evidence checks (see "False positives: evidence, outcomes and approval"). A Critical/High claim needs two fetched sources to be accepted without a human (`--source`/`--quote`, see "Critical/High: accepted from two independent sources"). `unmark-fp` reverts only marks made by LabSecurity (tag `labsec-fp`) and re-activates the finding.
 - `mark --true-positive` adds the tag and a note; `--to-confirm` adds only the tag (status unchanged, so the finding keeps blocking).
 - **No command sets `risk_accepted` or calls a risk-acceptance endpoint.** `DojoClient` refuses any write whose path contains `risk_accept` or whose payload has a `risk_accept*` key, and `update_finding` only accepts `false_p`, `active`, `verified` and `tags`. `tests/unit/test_no_risk_acceptance.py` asserts the runtime guard and, with an AST scan, that the sources never write those fields.
 
@@ -47,7 +48,7 @@ DefectDojo behaviour observed on the live lab: deactivating a finding as a false
 ## Triage workflow for agents
 
 1. True positive: `mark --true-positive`, then `tasks`.
-2. False positive: `mark-fp --justification <label> --reason "<file:line> - why"`. If the answer is "PROPOSED", stop: tell the human to run `labsec approve-fp <id>` in a terminal. The agent never runs `approve-fp` and never retries with another label after a rejection; to withdraw its own proposal it uses `reject-fp --note`. A verified secret or a CVE in the CISA KEV catalog is never settled by the agent. The report lists every false positive with its reason, justification and review date.
+2. False positive: `mark-fp --justification <label> --reason "<file:line> - why"`. For Critical/High, search the official documentation yourself and pass at least two `--source <https url> --quote "<exact text>"` pairs on different domains (LabSecurity fetches them and looks for the quote); decide only through this command. If the answer is "PROPOSED" (a source failed, fewer than two domains, KEV, high EPSS, no network), stop: tell the human to run `labsec approve-fp <id>` in a terminal. The agent never runs `approve-fp` and never retries with another label after a rejection; to withdraw its own proposal it uses `reject-fp --note`. A verified secret or a CVE in the CISA KEV catalog is never settled by the agent. The report lists every false positive with its reason, justification and review date.
 3. Doubt: `mark --to-confirm`; report it as "a confirmar"; do not mark it as FP.
 
 ## False positives: evidence, outcomes and approval
@@ -80,32 +81,73 @@ A missing or unknown label exits 1, lists the valid ones and changes nothing.
 CVE ids come from the finding's `vulnerability_ids`, its rule id and its title. A check that cannot answer (network down,
 bad HTTP status, data that does not match the expected schema) is `unavailable`: **never a pass**.
 
+### Critical/High: accepted from two independent sources
+
+A Critical or High claim is **accepted without a human** only when all of this holds; otherwise it is `proposed`
+(a person can still run `approve-fp`) or `rejected`:
+
+1. **At least two sources on different registrable domains**, each given as a pair `--source <https url> --quote "<exact text>"`
+   (repeat the pair; the i-th `--quote` belongs to the i-th `--source`; at most 5 pairs, a quote is 20 to 400 characters).
+   For example the official Python documentation and the Docker documentation: `docs.python.org` and `docs.docker.com`
+   are two domains; `docs.python.org` and `peps.python.org` are one (`python.org`), so they count once.
+   LabSecurity fetches every source itself (`GET`, https only, no private or loopback host, timeouts, 4 MiB cap, text
+   pages only, redirects only inside the same registrable domain) and the source must answer **2xx** and **contain its
+   quote**. The page text is read after removing scripts, styles, comments and tags and decoding HTML entities;
+   whitespace, case and typographic quotes and dashes are ignored. Naming a source is not enough.
+2. **Every supplied source verifies**, not just two of them: one source that is unreachable, answers 404, lacks its quote
+   or is a hosting platform where anyone can publish (`github.io`, `pages.dev`, `medium.com`, `readthedocs.io`, ...) makes
+   the claim `proposed`.
+3. **The automatic checks are clean**: not in CISA KEV, EPSS below 0.1, OSV does not contradict the label, no verified
+   TruffleHog secret at that `file:line`, and the evidence URL (if any) answers. A check that cannot answer (including
+   `LABSEC_OFFLINE=1`) is never clean.
+4. The `--justification` label from the closed list and the `<file:line> - why` reason, as for every claim.
+
+What still reaches a person: a CVE in KEV, a high EPSS, a source that fails or fewer than two domains, or a public
+service that does not answer (all `proposed`: the finding keeps blocking); a contradiction (OSV, a verified secret, a bad
+evidence URL) is `rejected` as before and nothing is written. The `--evidence-url` still works, alone or next to sources,
+and the labels that require a document (`inline_mitigations_already_exist`,
+`vulnerable_code_cannot_be_controlled_by_adversary`) accept a `--source` pair instead of it. For Medium, Low and Info the
+rules do not change: sources, when given, are fetched and recorded but never block the claim.
+
+**The domain comparison is deliberately conservative** (`labsec.evidence.registrable_domain`): the host is lower-cased and
+reduced to its last two labels, or three under a short built-in list of country suffixes (`bbc.co.uk`). There is no
+full public-suffix list, so two sites may be lumped together (`a.github.io` and `b.github.io` are both `github.io`), which
+can only make a claim need a person, never accept one by mistake. It does not know that two different domains can have
+the same owner (`python.org` and `pythonhosted.org`).
+
+**What this is and is not**: the guard is evidence-based. It proves that two public pages on different domains contain
+the sentence the agent quoted; it does not prove that the sentence means what the agent says, nor that the agent did not
+pick pages that say what it needs. It is not a security boundary: a person audits the result. Every auto-accepted
+Critical/High is listed by `labsec fp-review` with its sources, and `labsec unmark-fp <id>` reverts it.
+
 ### Outcomes
 
 | Outcome | When | Effect in DefectDojo | Exit |
 | --- | --- | --- | --- |
 | **rejected** | any check contradicts the claim | nothing is written; the output names the failing check and its public source URL | 2 |
-| **proposed** | Critical or High (always), or any check is `needs_human` or `unavailable` | a note and the tags `labsec-to-confirm` + `labsec-fp-proposed`; `false_p` is **not** set: the finding stays active and keeps blocking the gate | 0 |
-| **accepted** | Medium/Low/Info and every check passes | as before: note, `false_p=true`, `active=false`, tag `labsec-fp` | 0 |
+| **proposed** | Critical or High without two verified sources on different domains, or any check is `needs_human` or `unavailable` | a note and the tags `labsec-to-confirm` + `labsec-fp-proposed`; `false_p` is **not** set: the finding stays active and keeps blocking the gate | 0 |
+| **accepted** | every check passes and, for Critical/High, two verified sources on different domains (`auto_accepted: true`); Medium/Low/Info need only the checks | note, `false_p=true`, `active=false`, tag `labsec-fp` | 0 |
 | **already_false_positive** | the finding is already a false positive (`false_p`) | nothing is written or queried; `changed` is `false`. A mark of LabSecurity with no recorded justification is *legacy* (`legacy: true`): run `labsec unmark-fp <id>` and then `mark-fp` again to give it evidence | 0 |
 
 Exit 0 of `mark-fp` does **not** mean "marked": read `outcome`. Only `accepted` closes the finding; `proposed` keeps it open and blocking.
 
 The note records the label, the reason, the evidence URL, each check with its result and source, the actor
-(`LABSEC_ACTOR`, default `agent`), the UTC date and a **review date** (+90 days).
+(`LABSEC_ACTOR`, default `agent`), the OS user, the UTC date and a **review date** (+90 days). With sources it also records, for each one, its URL,
+the quoted text, the fetch status (`verified`, `quote_missing`, `http_error`, `unreachable`, `refused`, `redirected`, `unreadable` or `unavailable`) and HTTP status, then the set of
+domains; an auto-accepted claim says `AUTO-ACCEPTED without a human` and ends with the `labsec unmark-fp <id>` revert hint.
 
 ### `approve-fp`, `reject-fp`, `fp-review`
 
 - `labsec approve-fp <id>` is **human only**. It works only on findings tagged `labsec-fp-proposed`, needs stdin **and** stdout to be a terminal and also a controlling terminal: the typed finding id is read from `/dev/tty`, never from stdin, and the command refuses if `/dev/tty` cannot be opened. It shows the proposal, **runs the evidence checks again** and prints them, and only then asks to type the finding id. If a check now rejects the claim it exits 2, asks nothing and changes nothing. Without a terminal, or with a different id, it exits 1 and changes nothing. There is no `--yes`, no environment variable and no other bypass (`tests/unit/test_fp_workflow.py` pins it). On success it sets `false_p`, tag `labsec-fp`, removes `labsec-fp-proposed` and `labsec-to-confirm`, and adds the note "approved by <LABSEC_ACTOR or OS user> on <date>. OS user: <account>" with a new review date; `LABSEC_ACTOR` is only a declared name, the OS user is recorded next to it.
 - `labsec reject-fp <id> --note "..."` withdraws a proposal (no terminal needed: it only keeps the finding blocking). The finding keeps `labsec-to-confirm`.
-- `labsec fp-review [<project>]` is read-only: it lists false positives marked by LabSecurity whose review date has passed, and **legacy** ones (tag `labsec-fp` but no justification in the notes, shown as "legacy, no evidence"). Legacy marks keep working untouched. To re-check one, run `labsec unmark-fp <id>` first and then `labsec mark-fp <id> --justification ...`: `mark-fp` on a finding that is still a false positive changes nothing (`outcome: already_false_positive`).
+- `labsec fp-review [<project>]` is read-only: it lists false positives marked by LabSecurity whose review date has passed, the Critical/High ones **auto-accepted** from sources (`auto_accepted[]`: actor, justification, review date and source URLs, so they can be audited) and **legacy** ones (tag `labsec-fp` but no justification in the notes, shown as "legacy, no evidence"). Legacy marks keep working untouched. To re-check one, run `labsec unmark-fp <id>` first and then `labsec mark-fp <id> --justification ...`: `mark-fp` on a finding that is still a false positive changes nothing (`outcome: already_false_positive`).
 
 ### Offline, cache and privacy
 
-- `LABSEC_OFFLINE=1`: no network check is made and every one is `unavailable`, so every claim is only proposed. It also skips TruffleHog and OSV-Scanner in a lap, and does **not** cover Trivy's database download.
+- `LABSEC_OFFLINE=1`: no network check is made and every one (and every source fetch) is `unavailable`, so every Critical/High claim is only proposed. It also skips TruffleHog and OSV-Scanner in a lap, and does **not** cover Trivy's database download.
 - KEV, EPSS and OSV answers are cached under `<data root>/evidence/` (files mode 600) for 24 h. If a refresh fails, the last good copy (up to 7 days old) is used and the note says so; an invalid answer never replaces a good cache.
 - The HTTP client ignores proxy environment variables (set `LABSEC_EVIDENCE_PROXY` to use one), has timeouts, retries twice and caps the size of answers. The User-Agent is generic (`labsecurity-evidence/<version>`).
-- **Only public identifiers leave the machine**: CVE/GHSA ids found in the finding's ids, rule, title and description (to CISA, FIRST and OSV; only the matched ids are used, never the rest of the text) and the evidence URL the caller typed. Never code, file paths, project names, component names or versions (`tests/unit/test_evidence.py::test_only_public_identifiers_and_the_evidence_url_leave_the_machine`).
+- **Only public identifiers leave the machine**: CVE/GHSA ids found in the finding's ids, rule, title and description (to CISA, FIRST and OSV; only the matched ids are used, never the rest of the text) the evidence URL the caller typed and the `--source` URLs being fetched (the quote is only compared locally). Never code, file paths, project names, component names or versions (`tests/unit/test_evidence.py::test_only_public_identifiers_and_the_evidence_url_leave_the_machine`).
 - TruffleHog only reports **verified** findings in LabSecurity (`--results=verified`), and verification means the detector tries the credential against the provider (for example a call to AWS). That is a known property of the scanner, not of `mark-fp`; the `trufflehog` check itself only asks DefectDojo.
 
 ## ODD tasks
@@ -145,10 +187,10 @@ Each confirmed true positive (active, not duplicate, tagged `labsec-triaged-tp`)
 | --- | --- | --- |
 | `labsec.findings/v1` | `findings` | `project`, `filter{view,severity,untriaged,limit}`, `total`, `returned`, `findings[]{id,severity,title,file,line,cwe,rule,tool,status{active,false_p,risk_accepted,mitigated,duplicate},triage,url}` |
 | `labsec.report/v1` | `report` | `project`, `branch`, `run{engagement_id,run_id,url}`, `tools`, `blocked`, `counts`, `blocking[]`, `new_critical_high[]`, `to_confirm[]`, `false_positives[]` (with `reason`, `justification`, `review_by`, `legacy`), `markdown`; `counts` also has `legacy_false_positives`, `to_confirm[]` items have `proposed_fp` |
-| `labsec.mark/v1` | `mark-fp`, `approve-fp`, `reject-fp`, `unmark-fp`, `mark` | `action`, `changed`, `finding`, `reason` (mark-fp); mark-fp also `outcome` (`accepted`/`proposed`/`rejected`/`already_false_positive`, with `legacy`), `justification`, `evidence_url`, `checks[]{name,status,detail,source}`, `reasons[]`, `review_by`; approve-fp `approved_by`, `review_by`; reject-fp `note` |
-| `labsec.fp-review/v1` | `fp-review` | `project`, `today`, `review_due[]`, `legacy[]` (each `id,severity,title,file,line,url,reason,justification,review_by,status`) |
+| `labsec.mark/v1` | `mark-fp`, `approve-fp`, `reject-fp`, `unmark-fp`, `mark` | `action`, `changed`, `finding`, `reason` (mark-fp); mark-fp also `outcome` (`accepted`/`proposed`/`rejected`/`already_false_positive`, with `legacy`), `justification`, `evidence_url`, `checks[]{name,status,detail,source}`, `reasons[]`, `review_by`, and additive `sources[]{url,domain,quote,status,http_status,detail}`, `source_domains[]`, `auto_accepted`; approve-fp `approved_by`, `review_by`; reject-fp `note` |
+| `labsec.fp-review/v1` | `fp-review` | `project`, `today`, `review_due[]`, `legacy[]` (each `id,severity,title,file,line,url,reason,justification,review_by,status`), `auto_accepted[]` (the same plus `actor`, `sources[]` URLs) |
 | `labsec.tasks/v1` | `tasks` | `target`, `mode` (`dry-run`/`written`), `added[]`, `kept[]`, `true_positives`, `changed`, `content`; with `--close`: `closed`, `already_closed`, `commit` |
 | `labsec.verify/v1` | `verify-closed` | `project`, `all_mitigated`, `results[]{id,state,file,line,severity}` |
 | `labsec.error/v1` | any failure with `--json` | `error`, `exit_code` |
 
-Exit codes of every subcommand: 0 ok, 1 usage or invalid input (unknown product or finding, bad reason, missing or unknown `--justification`, `approve-fp` without a terminal or with the wrong id, missing `--commit`), 2 negative answer (`verify-closed` not all mitigated, `--close` refused, `mark-fp` rejected by the evidence checks), 3 lab or DefectDojo failure.
+Exit codes of every subcommand: 0 ok, 1 usage or invalid input (unknown product or finding, bad reason, missing or unknown `--justification`, a `--source` that is not a plain https URL or unpaired with its `--quote`, `approve-fp` without a terminal or with the wrong id, missing `--commit`), 2 negative answer (`verify-closed` not all mitigated, `--close` refused, `mark-fp` rejected by the evidence checks), 3 lab or DefectDojo failure.

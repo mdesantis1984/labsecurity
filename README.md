@@ -17,7 +17,7 @@ LabSecurity reúne analizadores abiertos, una base central de hallazgos y las re
 - **TruffleHog** envía cada credencial candidata sólo al proveedor que la emitió, para probar si sigue activa.
 - **OSV-Scanner** envía nombres y versiones de paquetes a `api.osv.dev`.
 - **Trivy** descarga su base de datos de vulnerabilidades en cada ejecución.
-- **`labsec mark-fp`** envía sólo identificadores públicos CVE/GHSA a CISA KEV, FIRST EPSS y OSV, más la URL de evidencia que escribas; nunca código, rutas ni nombres de proyecto.
+- **`labsec mark-fp`** envía sólo identificadores públicos CVE/GHSA a CISA KEV, FIRST EPSS y OSV, más la URL de evidencia y las páginas `--source` que cites (se descargan para comprobar la cita); nunca código, rutas ni nombres de proyecto.
 
 `LABSEC_OFFLINE=1` apaga el tráfico de TruffleHog, de OSV-Scanner y de las comprobaciones de `mark-fp` (entonces toda afirmación queda sólo propuesta). **No cubre Trivy**: sigue descargando su base de datos. Opengrep, ESLint, Gitleaks, zizmor, Hadolint y Syft no tienen red.
 
@@ -57,8 +57,12 @@ y sólo la vuelta completa de `labsec gate` responde PASS antes de un pull reque
 
 Marcar un falso positivo es una afirmación, no un veredicto. `labsec mark-fp` exige una de ocho etiquetas de justificación
 al estilo OpenVEX y un motivo `archivo:línea`, y contrasta la afirmación con datos públicos (CISA KEV, FIRST EPSS, OSV y el
-propio DefectDojo). El resultado es *aceptado* (Medium, Low e Info con comprobaciones limpias), *propuesto* (todo Critical
-y High, o cualquier comprobación que no pueda responder) o *rechazado* (una comprobación contradice la afirmación). Una
+propio DefectDojo). El resultado es *aceptado* (Medium, Low e Info con comprobaciones limpias; Critical y High con comprobaciones
+limpias **y** al menos dos pares `--source`/`--quote` de dominios distintos, por ejemplo la documentación oficial de Python
+y la de Docker, que LabSecurity descarga y en las que busca el texto citado), *propuesto* (un Critical o High sin dos fuentes
+verificadas, o cualquier comprobación que no pueda responder: KEV, un EPSS alto, una fuente que falla, sin red) o *rechazado*
+(una comprobación contradice la afirmación). Un Critical o High aceptado automáticamente queda en DefectDojo con sus fuentes,
+las citas y el actor, `labsec fp-review` lo lista para auditarlo y `labsec unmark-fp` lo revierte. Una
 propuesta sigue bloqueando hasta que una persona ejecuta `labsec approve-fp <id>` en una terminal. Es una barrera contra la aprobación accidental o desde un script, no una frontera de seguridad: un
 programa que abra su propia terminal puede pasarla; por eso la nota de aprobación registra la cuenta del sistema operativo.
 De `mark-fp` sólo salen identificadores públicos (ver la lista de lo que sale de la máquina, arriba). Detalles en [docs/TRIAGE.md](docs/TRIAGE.md); las fuentes del diseño

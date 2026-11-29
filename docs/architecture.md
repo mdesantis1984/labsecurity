@@ -124,7 +124,7 @@ A failure (3) always wins over findings (2): an incomplete analysis is never rep
 ## Triage cycle
 
 - `labsec findings` reads the DefectDojo API only; agents never read raw reports.
-- A false positive is a claim: it needs a justification label, a verifiable `file:line` reason and passing checks against public data (CISA KEV, FIRST EPSS, OSV, verified TruffleHog findings). Critical and High are only proposed until a person runs `approve-fp` in a terminal; every accepted mark stays listed with a review date so a person can review and revert it.
+- A false positive is a claim: it needs a justification label, a verifiable `file:line` reason and passing checks against public data (CISA KEV, FIRST EPSS, OSV, verified TruffleHog findings). A Critical or High claim is accepted without a person only with two fetched sources on different domains that contain their quotes and clean checks, otherwise it is only proposed until a person runs `approve-fp` in a terminal; every accepted mark stays listed with a review date (`fp-review` also lists the auto-accepted Critical/High) so a person can audit and revert it.
 - Accepting a risk is a human decision: no code path in LabSecurity sets `risk_accepted`, and a test enforces it.
 - A task is closed only after a new lap shows the finding as mitigated in DefectDojo, with the fix commit as evidence.
 
