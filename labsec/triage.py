@@ -309,19 +309,26 @@ def _checks_text(checks) -> str:
     return "; ".join(c.line() for c in checks if c.status != "not_applicable") or "none applicable"
 
 
-def _sources_text(results) -> str:
+def _sources_text(results, anchors=()) -> str:
     if not results:
         return ""
     rows = [
         f"[{i}] {r.url} ({r.domain}) {r.status}{f' HTTP {r.http_status}' if r.http_status else ''}"
         + (f": {r.detail}" if not r.verified else "")
         + f' quote: "{r.quote}"'
+        + (f" anchor {', '.join(r.anchors)}" if r.anchors else "")
         for i, r in enumerate(results, 1)
     ]
-    return " Evidence sources: " + " ".join(rows) + f" Domains: {', '.join(sorted({r.domain for r in results}))}."
+    orgs = sorted({r.org for r in results if r.org})
+    tail = f" Domains: {', '.join(sorted({r.domain for r in results}))}."
+    if orgs:
+        tail += f" Organisations: {'; '.join(orgs)}."
+    if anchors:
+        tail += f" Anchors: {', '.join(anchors)}."
+    return " Evidence sources: " + " ".join(rows) + tail
 
 
-def _fp_note(kind: str, finding_id: int, *, justification, evidence_url, checks, review_by, clean, reasons=(), sources=(), auto=False) -> str:
+def _fp_note(kind: str, finding_id: int, *, justification, evidence_url, checks, review_by, clean, reasons=(), sources=(), auto=False, anchors=()) -> str:
     who = actor()
     head = f"LabSecurity {_today()}: "
     if kind == "proposed":
@@ -335,7 +342,7 @@ def _fp_note(kind: str, finding_id: int, *, justification, evidence_url, checks,
         parts.append(f"Evidence URL: {evidence_url}.")
     parts.append(f"Checks: {_checks_text(checks)}.")
     parts.append(f"Review by: {review_by}.")
-    parts.append(f"Reason: {clean}" + _sources_text(sources))
+    parts.append(f"Reason: {clean}" + _sources_text(sources, anchors))
     if kind == "proposed":
         parts.append(f"Next: a human runs `labsec approve-fp {finding_id}` in a terminal, or `labsec reject-fp {finding_id} --note \"...\"`.")
     else:
@@ -351,21 +358,24 @@ def mark_false_positive(
     justification: str | None = None,
     evidence_url: str | None = None,
     sources=None,
+    topics=None,
     runner=None,
 ) -> dict:
     """Check the claim against public data, then accept it, only propose it, or reject it (nothing written).
 
-    `sources` are (url, quote) pairs. A Critical/High claim is accepted only when every check is clean and at least two
-    sources on different registrable domains were fetched over https and contain their quote; Medium and below keep the
-    rules of D3 (the sources, when given, are fetched and recorded)."""
+    `sources` are (url, quote) pairs. A claim whose severity is not known to be Medium or lower is accepted only when every check
+    is clean and at least two sources from different organisations of the official-sources allowlist were fetched over https, show
+    their quote as a reader sees it, and mention an anchor of the finding (CWE, CVE/GHSA, rule id or a validated `topics` term);
+    Medium and below keep the rules of D3 (the sources, when given, are fetched and recorded)."""
     label = ev.validate_justification(justification)
     pairs = ev.validate_sources(sources)
     url = ev.validate_evidence_url(evidence_url, label, bool(pairs))
     clean = validate_reason(reason)
     finding = _load(dojo, finding_id)
     _refuse_if_risk_accepted(finding)
+    anchors = ev.finding_anchors(finding, ev.validate_topics(topics, finding))
     tags = finding.get("tags") or []
-    extra = {"justification": label, "evidence_url": url, "reason": clean, "sources": [], "source_domains": [], "auto_accepted": False}
+    extra = {"justification": label, "evidence_url": url, "reason": clean, "sources": [], "source_domains": [], "source_orgs": [], "anchors": anchors, "auto_accepted": False}
     if finding.get("false_p"):
         # Already a false positive (by LabSecurity, a legacy mark or a person in the UI): nothing is written or queried.
         # A mark of ours without a recorded justification is legacy: it has no evidence behind it.
@@ -382,17 +392,18 @@ def mark_false_positive(
         # Nothing contradicted by public data is worth fetching sources for: nothing is sent and nothing is written.
         decision = ev.decide(finding.get("severity"), checks)
         return _result(dojo, finding, "mark-fp", False, outcome="rejected", checks=check_rows, review_by=None, reasons=list(decision.reasons), **extra)
-    results = runner.check_sources(pairs) if pairs else []
+    results = runner.check_sources(pairs, anchors=anchors) if pairs else []
     decision = ev.decide(finding.get("severity"), checks, results)
     extra["sources"] = [r.as_dict() for r in results]
     extra["source_domains"] = sorted({r.domain for r in results})
+    extra["source_orgs"] = sorted({r.org for r in results if r.org})
     kind = "proposed" if decision.outcome == "proposed" else "accepted"
-    auto = kind == "accepted" and finding.get("severity") in ("Critical", "High")
+    auto = kind == "accepted" and ev.needs_sources(finding.get("severity"))
     extra["auto_accepted"] = auto
     # Note first: a false positive without its reason would break "verifiable reason".
     dojo.add_note(
         finding_id,
-        _fp_note(kind, finding_id, justification=label, evidence_url=url, checks=checks, review_by=review_by, clean=clean, reasons=decision.reasons, sources=results, auto=auto),
+        _fp_note(kind, finding_id, justification=label, evidence_url=url, checks=checks, review_by=review_by, clean=clean, reasons=decision.reasons, sources=results, auto=auto, anchors=anchors),
     )
     if kind == "proposed":
         # Tags only: the finding stays active and blocking until a human approves it.
@@ -709,7 +720,7 @@ def fp_review(dojo: DojoClient, slug: str | None = None) -> dict:
             "justification": record["justification"],
             "review_by": record["review_by"],
         }
-        if record["auto_accepted"] and finding.get("severity") in ("Critical", "High"):
+        if record["auto_accepted"] and ev.needs_sources(finding.get("severity")):
             auto.append({**item, "status": "auto-accepted", "actor": record["actor"], "sources": record["sources"]})
         if record["legacy"]:
             legacy.append({**item, "status": "legacy, no evidence"})

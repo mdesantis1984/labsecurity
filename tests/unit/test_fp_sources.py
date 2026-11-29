@@ -28,8 +28,8 @@ PYTHON_PEPS = "https://peps.python.org/pep-0324/"
 DOCKER = "https://docs.docker.com/engine/security/"
 Q_PYTHON = "Using shell=False is the recommended way to run a program"
 Q_DOCKER = "Docker containers are secure by default when the daemon runs"
-PAGE_PYTHON = "<html><body><p>Warning: <code>Using</code> shell=False is the&nbsp;recommended\n way to run a program &amp; its args.</p></body></html>"
-PAGE_DOCKER = "<html><head><title>x</title></head><body><h1>Security</h1><p>DOCKER containers are SECURE by default when the daemon runs.</p></body></html>"
+PAGE_PYTHON = "<html><body><h1>CWE-89 notes</h1><p>Warning: <code>Using</code> shell=False is the&nbsp;recommended\n way to run a program &amp; its args.</p></body></html>"
+PAGE_DOCKER = "<html><head><title>x</title></head><body><h1>Security (CWE-89)</h1><p>DOCKER containers are SECURE by default when the daemon runs.</p></body></html>"
 
 
 @pytest.fixture(autouse=True)
@@ -98,9 +98,12 @@ def test_json_sources_field_is_additive_and_outcome_stays_in_the_old_vocabulary(
     result = mark(d)
     assert result["outcome"] == "accepted"
     assert result["source_domains"] == ["docker.com", "python.org"]
+    assert result["source_orgs"] == ["Docker, Inc.", "Python Software Foundation"]
     assert result["sources"] == [
-        {"url": PYTHON, "domain": "python.org", "quote": Q_PYTHON, "status": "verified", "http_status": 200, "detail": "the quote is on the page"},
-        {"url": DOCKER, "domain": "docker.com", "quote": Q_DOCKER, "status": "verified", "http_status": 200, "detail": "the quote is on the page"},
+        {"url": PYTHON, "domain": "python.org", "org": "Python Software Foundation", "quote": Q_PYTHON, "status": "verified", "http_status": 200,
+         "detail": "the quote is on the page", "anchors": ["CWE-89"]},
+        {"url": DOCKER, "domain": "docker.com", "org": "Docker, Inc.", "quote": Q_DOCKER, "status": "verified", "http_status": 200,
+         "detail": "the quote is on the page", "anchors": ["CWE-89"]},
     ]
     assert {c["name"] for c in result["checks"]} == {"kev", "epss", "osv", "trufflehog", "evidence_url"}
 
@@ -119,14 +122,14 @@ def test_a_cve_finding_with_clean_feeds_and_good_sources_is_accepted_as_high():
 
 
 def test_quotes_match_after_tag_entity_case_and_whitespace_normalization():
-    runner = clean_evidence({("GET", PYTHON): page("<P>Warning:&#32;<B>USING</B>   shell=False&nbsp;is the <a href='x'>recommended</a>\n\tway to run a program</P>")})
-    found = runner.check_sources([(PYTHON, Q_PYTHON)])
+    runner = clean_evidence({("GET", PYTHON): page("<P>CWE-89 Warning:&#32;<B>USING</B>   shell=False&nbsp;is the <a href='x'>recommended</a>\n\tway to run a program</P>")})
+    found = runner.check_sources([(PYTHON, Q_PYTHON)], anchors=["CWE-89"])
     assert found[0].status == "verified"
 
 
 def test_a_quote_inside_a_script_comment_or_attribute_does_not_count():
     html = f"<script>var q='{Q_PYTHON}'</script><!-- {Q_PYTHON} --><div title='{Q_PYTHON}'>nothing here</div>"
-    found = clean_evidence({("GET", PYTHON): page(html)}).check_sources([(PYTHON, Q_PYTHON)])
+    found = clean_evidence({("GET", PYTHON): page(html)}).check_sources([(PYTHON, Q_PYTHON)], anchors=["CWE-89"])
     assert found[0].status == "quote_missing"
 
 
@@ -194,9 +197,9 @@ def test_a_redirect_to_another_domain_is_not_the_cited_source():
     assert_proposed_and_still_blocking(d, result, "redirected")
 
 
-def test_a_redirect_inside_the_same_registrable_domain_is_fine():
+def test_a_redirect_inside_the_same_organisation_is_fine():
     d = lab()
-    moved = Response(200, text=PAGE_DOCKER, url="https://www.docker.com/security/")
+    moved = Response(200, text=PAGE_DOCKER, url="https://docs.docker.com/security/")
     assert mark(d, routes=sources_routes({("GET", DOCKER): moved}))["outcome"] == "accepted"
 
 

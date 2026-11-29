@@ -89,13 +89,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="https document backing the claim (must answer); required for "
                         + " and ".join(sorted(evidence.EVIDENCE_REQUIRED)) + " unless a --source/--quote pair is given")
     p.add_argument("--source", action="append", metavar="URL",
-                   help="https page of an official source that backs the claim; repeat it, each followed by its --quote. "
-                        "A Critical/High false positive is accepted without a human only with at least 2 sources on "
-                        "different registrable domains (docs.python.org and docs.docker.com, not docs.python.org and "
-                        "peps.python.org), each fetched with a 2xx answer and containing its quote, and clean automatic checks")
+                   help="https page of an OFFICIAL source that backs the claim (only hosts of config/fp-sources.toml count: "
+                        "docs.python.org, docs.docker.com, owasp.org, cwe.mitre.org, ...); repeat it, each followed by its --quote. "
+                        "A Critical/High (or unknown-severity) false positive is accepted without a human only with at least 2 "
+                        "sources from different ORGANISATIONS (docs.python.org and peps.python.org are one), each fetched with a 2xx "
+                        "answer, showing its quote as a reader sees it (not hidden, not negated, not echoed by the URL, not the same "
+                        "quote twice) and mentioning an anchor of the finding (its CWE, CVE/GHSA or rule id, or a --topic), "
+                        "and clean automatic checks. Evidence-based, not a security boundary")
     p.add_argument("--quote", action="append", metavar="TEXT",
                    help="the exact sentence (20 to 400 characters) the page of the matching --source contains; tags, "
                         "entities, case and spacing are ignored when it is looked up")
+    p.add_argument("--topic", action="append", metavar="TERM",
+                   help="a word (4+ characters) that names what the finding is about, for a finding with no CWE/CVE/rule id the "
+                        "page can mention; it must appear in the finding's title, description or rule id, and every counted "
+                        "source page must contain it (or another anchor of the finding); repeatable")
 
     p = add("approve-fp", "HUMAN ONLY: approve a proposed false positive (needs an interactive terminal)", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
@@ -283,7 +290,7 @@ def _run(args, as_json: bool) -> int:
         if command == "mark-fp":
             result = triage.mark_false_positive(
                 dojo, args.id, args.reason, justification=args.justification, evidence_url=args.evidence_url,
-                sources=evidence.pair_sources(args.source, args.quote), runner=make_evidence(),
+                sources=evidence.pair_sources(args.source, args.quote), topics=args.topic, runner=make_evidence(),
             )
             if result["outcome"] == "rejected":
                 if as_json:

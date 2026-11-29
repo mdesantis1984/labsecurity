@@ -1,0 +1,117 @@
+# Official sources LabSecurity accepts as evidence for a Critical/High false positive (`labsec mark-fp --source`).
+#
+# A source counts only when its host is on this list: exact host or a suffix with a dot boundary (`docs.python.org`
+# also covers `a.docs.python.org`, never `evildocs.python.org`). Two sources of the same `org` count as ONE
+# independent source, however many hosts they have. Internationalized (xn--) hosts are never accepted.
+#
+# What belongs here: documentation and standards published by the organisation that owns the technology (or the
+# public vulnerability databases). What does not: blogs, wikis, forums, Q&A sites, package registries, and anything
+# on a platform where anyone can publish (github.io, readthedocs.io, medium.com, gist.github.com, hub.docker.com, ...):
+# list the exact documentation host, never the bare domain of a company that also hosts user content.
+#
+# This is data, not code: adding or removing a line is a reviewed pull request (see docs/TRIAGE.md). A missing or
+# unreadable file makes every source `not_official`, so the claim stays proposed for a human.
+
+[[source]]
+org = "Python Software Foundation"
+hosts = ["docs.python.org", "peps.python.org"]
+
+[[source]]
+org = "Docker, Inc."
+hosts = ["docs.docker.com"]
+
+[[source]]
+org = "GitHub, Inc."
+hosts = ["docs.github.com", "securitylab.github.com"]
+
+[[source]]
+org = "OWASP Foundation"
+hosts = ["owasp.org", "cheatsheetseries.owasp.org"]
+
+[[source]]
+org = "The MITRE Corporation (CWE)"
+hosts = ["cwe.mitre.org"]
+
+[[source]]
+org = "CVE Program"
+hosts = ["cve.org"]
+
+[[source]]
+org = "NIST"
+hosts = ["nvd.nist.gov", "csrc.nist.gov"]
+
+[[source]]
+org = "CISA"
+hosts = ["cisa.gov"]
+
+[[source]]
+org = "FIRST.org"
+hosts = ["first.org"]
+
+[[source]]
+org = "OSV (OpenSSF / Google)"
+hosts = ["osv.dev"]
+
+[[source]]
+org = "Open Source Security Foundation"
+hosts = ["openssf.org"]
+
+[[source]]
+org = "Microsoft"
+hosts = ["learn.microsoft.com", "msrc.microsoft.com"]
+
+[[source]]
+org = "Mozilla"
+hosts = ["developer.mozilla.org"]
+
+[[source]]
+org = "OpenJS Foundation"
+hosts = ["nodejs.org", "eslint.org"]
+
+[[source]]
+org = "Oracle"
+hosts = ["docs.oracle.com"]
+
+[[source]]
+org = "The Kubernetes Authors (CNCF)"
+hosts = ["kubernetes.io"]
+
+[[source]]
+org = "RFC Editor"
+hosts = ["rfc-editor.org"]
+
+[[source]]
+org = "IETF"
+hosts = ["datatracker.ietf.org"]
+
+[[source]]
+org = "SonarSource"
+hosts = ["docs.sonarsource.com", "rules.sonarsource.com"]
+
+[[source]]
+org = "Semgrep, Inc."
+hosts = ["semgrep.dev"]
+
+[[source]]
+org = "Aqua Security (Trivy)"
+hosts = ["trivy.dev"]
+
+[[source]]
+org = "zizmor"
+hosts = ["docs.zizmor.sh"]
+
+[[source]]
+org = "typescript-eslint"
+hosts = ["typescript-eslint.io"]
+
+[[source]]
+org = "Angular (Google)"
+hosts = ["angular.dev"]
+
+[[source]]
+org = "The Rust Project"
+hosts = ["doc.rust-lang.org"]
+
+[[source]]
+org = "PostgreSQL Global Development Group"
+hosts = ["www.postgresql.org"]

@@ -12,9 +12,11 @@ class FakeHttp:
     def __init__(self, routes=None):
         self.routes = dict(routes or {})
         self.requests: list[tuple[str, str, object]] = []
+        self.options: list[dict] = []
 
-    def request(self, method, url, *, json_body=None, want_json=True, want_text=False, follow_redirects=True, public_only=False):
+    def request(self, method, url, *, json_body=None, want_json=True, want_text=False, follow_redirects=True, public_only=False, hop_ok=None, deadline=None):
         self.requests.append((method, url, json_body))
+        self.options.append({"hop_ok": hop_ok, "deadline": deadline})
         route = self.routes.get((method, url))
         if route is None:
             raise HttpError(f"fake: no route for {method} {url}")

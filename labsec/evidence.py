@@ -21,13 +21,21 @@ import os
 import re
 import socket
 import tempfile
+import threading
 import time
+import tomllib
 import unicodedata
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from collections.abc import Sequence
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote_plus, urljoin, urlsplit
+
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPSConnection
+from urllib3.connectionpool import HTTPSConnectionPool
 
 from labsec import __version__
 from labsec.config import Paths, private_dir
@@ -73,7 +81,16 @@ MIN_DOMAINS = 2
 MIN_QUOTE = 20
 MAX_QUOTE = 400
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
-SOURCE_DEADLINE = 30.0  # seconds to read one page, whatever the per-chunk timeout says
+SOURCE_DEADLINE = 30.0  # seconds for one source (connect, redirects and download), whatever the per-read timeout says
+TOTAL_DEADLINE = 90.0  # seconds for every source of one claim together
+READ_CHUNK = 8 * 1024  # a page is read in small chunks so the deadline is checked often
+PARSE_BUDGET = 5.0  # seconds to turn one page into text; a page that needs more is unreadable, never guessed
+PARSE_CHUNK = 8 * 1024
+MAX_DEPTH = 10_000  # open elements; a page nested deeper than this is not a document
+MIN_TOPIC = 4
+MAX_TOPICS = 5
+MAX_QUOTE_HITS = 50  # occurrences of a quote inspected for a negation
+FP_SOURCES_FILE = "config/fp-sources.toml"
 TEXT_TYPES = ("text/", "application/xhtml+xml", "application/xml", "application/json")
 
 CVE_ID = re.compile(r"^CVE-\d{4}-\d{4,}$")
@@ -173,6 +190,62 @@ def pair_sources(urls: Sequence[str] | None, quotes: Sequence[str] | None) -> li
     return list(zip(urls, quotes))
 
 
+# ----------------------------------------------------------------------------- the allowlist of official sources
+def _plain_host(host) -> str | None:
+    """The lower-case ASCII host name, or None for anything that is not a plain public-style name (IDN, port, IP, empty)."""
+    text = str(host or "").strip().lower().rstrip(".")
+    if not text or not text.isascii() or ":" in text or any(label.startswith("xn--") for label in text.split(".")):
+        return None
+    labels = text.split(".")
+    if len(labels) < 2 or not all(_LABEL.match(label) for label in labels) or labels[-1].isdigit():
+        return None
+    return text
+
+
+@dataclass(frozen=True)
+class Allowlist:
+    """Official sources: (host, organisation) pairs. A host matches on the exact name or a suffix with a dot boundary."""
+
+    entries: tuple[tuple[str, str], ...] = ()
+    error: str = ""
+
+    @classmethod
+    def of(cls, mapping: dict, extra: Sequence[tuple[str, str]] = ()) -> "Allowlist":
+        pairs = [(host, org) for org, hosts in mapping.items() for host in hosts] + [(host, org) for org, host in extra]
+        return cls(tuple(pairs))
+
+    def org_of(self, host) -> str | None:
+        text = _plain_host(host)
+        if text is None:
+            return None
+        for entry_host, org in self.entries:
+            if text == entry_host or text.endswith("." + entry_host):
+                return org
+        return None
+
+
+def load_allowlist(path=None) -> Allowlist:
+    """`config/fp-sources.toml` as an Allowlist. A missing, unreadable or malformed file is an EMPTY list with the reason:
+    no source is official then, so every claim stays proposed (fail closed)."""
+    where = Path(path) if path else Paths.from_env().root / FP_SOURCES_FILE
+    try:
+        raw = tomllib.loads(where.read_text(encoding="utf-8"))
+        pairs = []
+        for entry in raw["source"]:
+            org = entry["org"]
+            hosts = entry["hosts"]
+            if not isinstance(org, str) or not org.strip() or not isinstance(hosts, list) or not hosts:
+                raise ValueError("bad entry")
+            for host in hosts:
+                clean = _plain_host(host) if isinstance(host, str) else None
+                if clean is None or clean != host:
+                    raise ValueError(f"bad host {host!r}")
+                pairs.append((clean, org.strip()))
+    except (OSError, ValueError, KeyError, TypeError) as exc:  # TOMLDecodeError is a ValueError
+        return Allowlist((), f"{FP_SOURCES_FILE} could not be read ({type(exc).__name__}): no source is official until it is fixed")
+    return Allowlist(tuple(pairs))
+
+
 def validate_sources(sources) -> list[tuple[str, str]]:
     """Check every (url, quote) pair before anything is fetched or written; returns the cleaned pairs."""
     pairs = list(sources or [])
@@ -183,6 +256,12 @@ def validate_sources(sources) -> list[tuple[str, str]]:
         link = _plain_https((url or "").strip(), "--source")
         if registrable_domain(urlsplit(link).hostname) is None:
             raise UsageError("--source must use a public host name (a domain such as docs.python.org), not an IP address or a local name")
+        try:
+            port = urlsplit(link).port
+        except ValueError:
+            port = -1
+        if port not in (None, 443):
+            raise UsageError("--source must use the default https port 443")
         text = " ".join((quote or "").split())
         if len(text) < MIN_QUOTE:
             raise UsageError(f"--quote must be the exact sentence of the page, at least {MIN_QUOTE} characters (got {len(text)})")
@@ -192,34 +271,160 @@ def validate_sources(sources) -> list[tuple[str, str]]:
     return cleaned
 
 
-_DROP_BLOCKS = re.compile(r"<(script|style|noscript|template)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
-_COMMENTS = re.compile(r"<!--.*?-->", re.DOTALL)
-_TAGS = re.compile(r"<[^>]*>")
+# ----------------------------------------------------------------------------- the page as a reader sees it
 _TYPOGRAPHY = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-"})
 _INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
+# Elements whose content is never shown as page text, whatever their attributes say.
+_NEVER_SHOWN = frozenset({"script", "style", "noscript", "template", "title", "textarea"})
+_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+_ZERO_SIZE = re.compile(r"0+(?:\.0+)?[a-z%]*")
+_NEGATION = re.compile(r"(?:\bnot|\bnever|\bno longer|n't|\bcannot)$")
+_SENTENCE_END = re.compile(r"[.!?]\s")
 
 
-def _fold(text: str) -> str:
+class PageTooComplex(RuntimeError):
+    """A page could not be turned into text within the parse budget or the nesting limit."""
+
+
+def _fold(text: str, unescape: bool = True) -> str:
     """Whitespace, HTML entities, case and typographic quotes/dashes normalized, so only the words have to match."""
-    text = unicodedata.normalize("NFKC", html.unescape(text)).translate(_TYPOGRAPHY).translate(_INVISIBLE)
+    if unescape:
+        text = html.unescape(text)
+    text = unicodedata.normalize("NFKC", text).translate(_TYPOGRAPHY).translate(_INVISIBLE)
     return " ".join(text.casefold().split())
 
 
+def _hidden_by_style(style: str) -> bool:
+    """display:none, visibility:hidden or a zero font-size in an inline style (split by hand: no backtracking regex)."""
+    for declaration in style[:4096].split(";"):
+        name, _, value = declaration.partition(":")
+        name, value = name.strip().lower(), value.replace("!important", "").strip().lower()
+        if (name == "display" and value == "none") or (name == "visibility" and value == "hidden") or (name == "font-size" and _ZERO_SIZE.fullmatch(value)):
+            return True
+    return False
+
+
+def _hidden(tag: str, attrs) -> bool:
+    if tag in _NEVER_SHOWN:
+        return True
+    for name, value in attrs:
+        name = name.lower()
+        if name == "hidden" or (name == "aria-hidden" and (value or "").strip().lower() == "true") or (name == "style" and _hidden_by_style(value or "")):
+            return True
+    return False
+
+
+class _VisibleText(HTMLParser):
+    """Collects only the text a reader sees: nothing from hidden elements, scripts, styles, titles, comments or templates."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.stack: list[tuple[str, bool]] = []
+        self.open: Counter = Counter()
+        self.hidden_depth = 0
+        self.pieces: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _VOID:
+            return
+        if len(self.stack) >= MAX_DEPTH:
+            raise PageTooComplex("the page is nested too deeply to be a document")
+        hidden = _hidden(tag, attrs)
+        self.stack.append((tag, hidden))
+        self.open[tag] += 1
+        self.hidden_depth += hidden
+
+    handle_startendtag = handle_starttag  # HTML ignores the slash of `<div/>`; void elements never open
+
+    def handle_endtag(self, tag):
+        if not self.open[tag]:
+            return  # an end tag nobody opened closes nothing
+        while True:
+            name, hidden = self.stack.pop()
+            self.open[name] -= 1
+            self.hidden_depth -= hidden
+            if name == tag:
+                return
+
+    def handle_data(self, data):
+        if not self.hidden_depth:
+            self.pieces.append(data)
+
+
 def page_texts(markup: str) -> tuple[str, str]:
-    """The visible text of a page, normalized, in two readings: tags replaced by a space and tags removed (`<a>x</a>,`)."""
-    body = _DROP_BLOCKS.sub(" ", _COMMENTS.sub(" ", markup))
-    return _fold(_TAGS.sub(" ", body)), _fold(_TAGS.sub("", body))
+    """The visible text of a page, normalized, in two readings: tags replaced by a space and tags removed (`<a>x</a>,`).
+
+    The parser runs in chunks under PARSE_BUDGET and is never closed: whatever is still open at the end (an unterminated
+    tag, comment or script) is dropped, never guessed. Raises PageTooComplex when the budget or nesting limit is exceeded.
+    """
+    parser = _VisibleText()
+    deadline = time.monotonic() + PARSE_BUDGET
+    try:
+        for start in range(0, len(markup), PARSE_CHUNK):
+            if time.monotonic() >= deadline:
+                raise PageTooComplex(f"the page needs more than the parse budget ({PARSE_BUDGET:g} s) to read")
+            parser.feed(markup[start : start + PARSE_CHUNK])
+    except (AssertionError, ValueError, RecursionError) as exc:
+        raise PageTooComplex(f"the page cannot be parsed ({type(exc).__name__})") from exc
+    return _fold(" ".join(parser.pieces), unescape=False), _fold("".join(parser.pieces), unescape=False)
+
+
+def _negated(text: str, start: int) -> bool:
+    """True when the sentence puts not/never/no longer/n't/cannot right before the quote that begins at `start`."""
+    lead = _SENTENCE_END.split(text[max(0, start - 300) : start])[-1]
+    return bool(_NEGATION.search(lead.rstrip(" \"'(,:;-")))
+
+
+def quote_status(quote: str, texts: Sequence[str]) -> str:
+    """verified | negated | missing. Negated when any inspected occurrence of the quote is preceded, within its sentence, by a negation."""
+    wanted = _fold(quote)
+    if not wanted:
+        return "missing"
+    for text in texts:
+        start = text.find(wanted)
+        if start < 0:
+            continue
+        negated = False
+        for _ in range(MAX_QUOTE_HITS):
+            negated = negated or _negated(text, start)
+            start = text.find(wanted, start + len(wanted))
+            if start < 0:
+                break
+        return "negated" if negated else "verified"
+    return "missing"
 
 
 def quote_in_page(quote: str, markup: str) -> bool:
-    wanted = _fold(quote)
-    return bool(wanted) and any(wanted in text for text in page_texts(markup))
+    return quote_status(quote, page_texts(markup)) == "verified"
+
+
+def _alnum(text: str) -> str:
+    return re.sub(r"[\W_]+", "", _fold(text))
+
+
+def quote_echoed_by_url(url: str, quote: str) -> bool:
+    """True when the quote can be read out of the URL itself (path, query or fragment, URL-decoded): a page that merely
+    echoes what was asked for proves nothing."""
+    parts = urlsplit(url)
+    target = unquote_plus(unquote_plus(f"{parts.path} {parts.query} {parts.fragment}"))
+    wanted = _alnum(quote)
+    return len(wanted) >= 8 and wanted in _alnum(target)
+
+
+def anchors_in(texts: Sequence[str], anchors: Sequence[str]) -> list[str]:
+    """The anchors the page mentions as whole words (CWE-89 is not CWE-891), case-insensitively."""
+    hits = []
+    for anchor in anchors:
+        needle = _fold(anchor)
+        if needle and any(re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", text) for text in texts):
+            hits.append(anchor)
+    return hits
 
 
 @dataclass(frozen=True)
 class SourceResult:
-    """What fetching one `--source` showed: `status` is verified | quote_missing | http_error | unreachable | refused | redirected |
-    unreadable | unavailable (offline)."""
+    """What fetching one `--source` showed. `status` is verified | quote_missing | negated | no_anchor | not_official |
+    quote_in_url | duplicate_quote | http_error | unreachable | refused | redirected | unreadable | unavailable (offline)."""
 
     url: str
     domain: str
@@ -227,31 +432,51 @@ class SourceResult:
     status: str
     http_status: int | None = None
     detail: str = ""
+    org: str = ""
+    anchors: tuple[str, ...] = ()
 
     @property
     def verified(self) -> bool:
         return self.status == "verified"
 
     def as_dict(self) -> dict:
-        return {"url": self.url, "domain": self.domain, "quote": self.quote, "status": self.status, "http_status": self.http_status, "detail": self.detail}
+        return {"url": self.url, "domain": self.domain, "org": self.org, "quote": self.quote, "status": self.status,
+                "http_status": self.http_status, "detail": self.detail, "anchors": list(self.anchors)}
 
     def line(self) -> str:
         http = f" (HTTP {self.http_status})" if self.http_status else ""
         extra = "" if self.verified else f": {self.detail}"
-        return f"{self.url} ({self.domain}) {self.status}{http}{extra}"
+        found = f"; anchors: {', '.join(self.anchors)}" if self.anchors else ""
+        return f"{self.url} ({self.domain}) {self.status}{http}{extra}{found}"
+
+
+def _mark_duplicate_quotes(results: list[SourceResult]) -> list[SourceResult]:
+    """The same quote used for two sources backs the claim once: later verified sources with a seen quote do not count."""
+    seen: set[str] = set()
+    out = []
+    for result in results:
+        key = _alnum(result.quote)
+        if result.verified and key in seen:
+            result = replace(result, status="duplicate_quote", detail="the same quote was already used for another source: it counts once")
+        elif result.verified:
+            seen.add(key)
+        out.append(result)
+    return out
 
 
 def assess_sources(results: Sequence[SourceResult]) -> tuple[bool, str]:
-    """(enough, detail): every supplied source verified and at least MIN_DOMAINS distinct registrable domains among them."""
+    """(enough, detail): every supplied source verified (a repeated quote aside) and at least MIN_DOMAINS distinct ORGANISATIONS among them."""
     if not results:
-        return False, f"needs at least {MIN_DOMAINS} --source/--quote pairs verified on different domains (none given)"
-    failing = [r for r in results if not r.verified]
+        return False, f"needs at least {MIN_DOMAINS} --source/--quote pairs verified from different organisations (none given)"
+    failing = [r for r in results if not r.verified and r.status != "duplicate_quote"]
     if failing:
         return False, "source check failed: " + "; ".join(f"{r.url} {r.status}: {r.detail}" for r in failing)
-    domains = sorted({r.domain for r in results})
-    if len(domains) < MIN_DOMAINS:
-        return False, f"only {len(domains)} distinct domain(s) ({', '.join(domains)}): needs at least {MIN_DOMAINS} sources on different domains"
-    return True, f"{len(results)} sources verified on {len(domains)} distinct domains ({', '.join(domains)})"
+    counted = [r for r in results if r.verified]
+    orgs = sorted({r.org for r in counted})
+    shown = "; ".join(f"{org} ({', '.join(sorted({r.domain for r in counted if r.org == org}))})" for org in orgs)
+    if len(orgs) < MIN_DOMAINS:
+        return False, f"only {len(orgs)} distinct organisation(s) ({shown}): needs at least {MIN_DOMAINS} sources from different organisations"
+    return True, f"{len(counted)} sources verified from {len(orgs)} distinct organisations ({shown})"
 
 
 def finding_ids(finding: dict) -> list[str]:
@@ -270,6 +495,45 @@ def finding_ids(finding: dict) -> list[str]:
             if ident not in found:
                 found.append(ident)
     return found[:MAX_IDS]
+
+
+def finding_anchors(finding: dict, topics: Sequence[str] = ()) -> list[str]:
+    """What a page must mention to be about THIS finding: its CWE id, its CVE/GHSA ids, its rule id and the validated topics."""
+    found: list[str] = []
+    try:
+        cwe = int(finding.get("cwe") or 0)
+    except (TypeError, ValueError):
+        cwe = 0
+    if cwe > 0:
+        found.append(f"CWE-{cwe}")
+    found += finding_ids(finding)
+    rule = str(finding.get("vuln_id_from_tool") or "").strip()
+    if len(rule) >= MIN_TOPIC:
+        found.append(rule)
+    found += list(topics)
+    unique: list[str] = []
+    for anchor in found:
+        if anchor.casefold() not in {a.casefold() for a in unique}:
+            unique.append(anchor)
+    return unique
+
+
+def validate_topics(topics, finding: dict) -> list[str]:
+    """`--topic` terms: at least MIN_TOPIC characters, and each one must appear in the finding's title, description or rule id
+    (case-insensitive), so a topic cannot be invented to make an unrelated page look relevant."""
+    cleaned: list[str] = []
+    haystack = _fold(" ".join(str(finding.get(key) or "") for key in ("title", "description", "vuln_id_from_tool")))
+    for raw in topics or []:
+        term = " ".join(str(raw or "").split())
+        if len(term) < MIN_TOPIC:
+            raise UsageError(f"--topic must be a word of the finding of at least {MIN_TOPIC} characters (got {term!r})")
+        if _fold(term) not in haystack:
+            raise UsageError(f"--topic {term!r} does not appear in the finding's title, description or rule id: name what the finding is about")
+        if term.casefold() not in {c.casefold() for c in cleaned}:
+            cleaned.append(term)
+    if len(cleaned) > MAX_TOPICS:
+        raise UsageError(f"give at most {MAX_TOPICS} --topic terms")
+    return cleaned
 
 
 # ----------------------------------------------------------------------------- results
@@ -296,17 +560,26 @@ class Decision:
     reasons: tuple[str, ...]
 
 
+LOW_SEVERITIES = ("Medium", "Low", "Info")
+
+
+def needs_sources(severity) -> bool:
+    """Everything that is not known to be Medium, Low or Info needs sources: a missing or unknown severity counts as High."""
+    return severity not in LOW_SEVERITIES
+
+
 def decide(severity: str | None, checks, sources: Sequence[SourceResult] | None = None) -> Decision:
-    """rejected when any check contradicts the claim. Otherwise accepted only when every check is clean and, for Critical/High,
-    the sources hold: every supplied source verified, on at least two distinct registrable domains. Anything else is proposed."""
+    """rejected when any check contradicts the claim. Otherwise accepted only when every check is clean and, unless the severity is
+    known to be Medium or lower, the sources hold: every supplied source verified, from at least two distinct organisations.
+    Anything else is proposed."""
     rejected = [f"{c.name}: {c.detail}" for c in checks if c.status == "rejected"]
     if rejected:
         return Decision("rejected", tuple(rejected))
     reasons = []
-    if severity in ("Critical", "High"):
+    if needs_sources(severity):
         enough, detail = assess_sources(sources or [])
         if not enough:
-            reasons.append(f"severity {severity}: {detail}; or a human approves it")
+            reasons.append(f"severity {severity or 'unknown (treated as High)'}: {detail}; or a human approves it")
     reasons += [f"{c.name}={c.status}" for c in checks if c.status in ("needs_human", "unavailable")]
     return Decision("proposed" if reasons else "accepted", tuple(reasons))
 
@@ -320,6 +593,10 @@ class HttpRefused(HttpError):
     """The request was refused on purpose (not https, a non-public address, a redirect to http)."""
 
 
+class HttpRedirected(HttpRefused):
+    """A redirect led outside what the caller allows (another organisation, another port)."""
+
+
 @dataclass(frozen=True)
 class Response:
     status: int
@@ -329,20 +606,63 @@ class Response:
     url: str | None = None  # the address that finally answered, after redirects
 
 
+def _is_public(address) -> bool:
+    """A globally routable address; an IPv4-mapped IPv6 address is judged as the IPv4 address it wraps."""
+    ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return (mapped or ip).is_global
+
+
+def check_peer_public(sock) -> None:
+    """DNS rebinding: the address a socket actually connected to must be public, whatever the name resolved to a moment ago.
+    Closes the socket and refuses otherwise."""
+    try:
+        peer = sock.getpeername()[0]
+        public = _is_public(peer)
+    except (OSError, ValueError, IndexError):
+        sock.close()
+        raise HttpRefused("the address the connection went to cannot be verified") from None
+    if not public:
+        sock.close()
+        raise HttpRefused(f"the connection went to a non-public address ({peer})")
+
+
+class PublicHTTPSConnection(HTTPSConnection):
+    """Checks the peer right after the TCP connect, before any TLS byte or request leaves."""
+
+    def _new_conn(self):
+        sock = super()._new_conn()
+        check_peer_public(sock)
+        return sock
+
+
+class _PublicPool(HTTPSConnectionPool):
+    ConnectionCls = PublicHTTPSConnection
+
+
+class PublicOnlyAdapter(HTTPAdapter):
+    """A requests adapter whose https connections refuse a non-public peer (direct connections; a configured proxy is the operator's choice)."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {**self.poolmanager.pool_classes_by_scheme, "https": _PublicPool}
+
+
 def _assert_public(host: str) -> None:
     lowered = host.lower().rstrip(".")
     if lowered == "localhost" or lowered.endswith((".localhost", ".local", ".internal")):
         raise HttpRefused(f"{host} is not a public address")
     try:
-        addresses = [ipaddress.ip_address(lowered)]
+        ipaddress.ip_address(lowered)
+        addresses = [lowered]
     except ValueError:
         try:
-            addresses = [ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(lowered, None)]
+            addresses = [info[4][0] for info in socket.getaddrinfo(lowered, None)]
         except UnicodeError as exc:  # a DNS label over 63 characters, or an empty one: never a valid host name
             raise HttpRefused(f"{host[:80]} is not a valid host name") from exc
         except OSError as exc:
             raise HttpError(f"cannot resolve {host}") from exc
-    if not addresses or any(not address.is_global for address in addresses):
+    if not addresses or any(not _is_public(address) for address in addresses):
         raise HttpRefused(f"{host} resolves to a non-public address")
 
 
@@ -353,14 +673,17 @@ class RequestsHttp:
         import requests
 
         self._requests = requests
-        self.session = session or requests.Session()
+        if session is None:
+            session = requests.Session()
+            session.mount("https://", PublicOnlyAdapter())  # a connection that lands on a non-public address is refused (DNS rebinding)
+        self.session = session
         self.session.trust_env = False
         self.session.headers["User-Agent"] = f"labsecurity-evidence/{__version__}"
         self.retries, self.backoff, self.sleep, self.timeout = retries, backoff, sleep, timeout
         chosen = proxy or os.environ.get("LABSEC_EVIDENCE_PROXY")
         self.proxies = {"https": chosen} if chosen else None
 
-    def _send(self, method: str, url: str, json_body):
+    def _send(self, method: str, url: str, json_body, deadline: float | None = None):
         options = {"timeout": self.timeout, "allow_redirects": False, "stream": True}
         if json_body is not None:
             options["json"] = json_body
@@ -368,6 +691,11 @@ class RequestsHttp:
             options["proxies"] = self.proxies
         reason = "unknown"
         for attempt in range(self.retries + 1):
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise HttpError("the source took too long to answer (time budget exhausted)")
+                options["timeout"] = tuple(min(float(t), remaining) for t in self.timeout)
             try:
                 response = self.session.request(method, url, **options)
             except self._requests.RequestException as exc:
@@ -394,34 +722,66 @@ class RequestsHttp:
             return None
 
     @staticmethod
-    def _read_text(response) -> str | None:
-        """The body as text when it is a text page within the size cap and the deadline; None for any other content type."""
+    def _read_text(response, deadline: float | None = None) -> str | None:
+        """The body as text when it is a text page within the size cap and the deadline; None for any other content type.
+
+        Read in READ_CHUNK pieces by a worker the caller waits for only until the deadline: a server that drips one byte at a
+        time, or never answers a read, cannot hold the check past SOURCE_DEADLINE (the worker is told to stop and the response closed)."""
         kind = str(response.headers.get("Content-Type") or "text/plain").split(";", 1)[0].strip().lower()
         if not kind.startswith(TEXT_TYPES):
             return None
         charset = re.search(r"charset=([\w.-]+)", str(response.headers.get("Content-Type") or ""), re.IGNORECASE)
-        deadline = time.monotonic() + SOURCE_DEADLINE
-        body = b""
-        for chunk in response.iter_content(65536):
-            body += chunk
-            if len(body) > MAX_SOURCE_BYTES:
-                raise HttpError("the page is larger than the allowed size")
-            if time.monotonic() > deadline:
-                raise HttpError("the page took too long to download")
+        limit = time.monotonic() + SOURCE_DEADLINE
+        if deadline is not None:
+            limit = min(limit, deadline)
+        chunks: list[bytes] = []
+        state = {"size": 0, "error": ""}
+        stop = threading.Event()
+
+        def pump():
+            try:
+                for chunk in response.iter_content(READ_CHUNK):
+                    if stop.is_set():
+                        return
+                    chunks.append(chunk)
+                    state["size"] += len(chunk)
+                    if state["size"] > MAX_SOURCE_BYTES:
+                        state["error"] = "the page is larger than the allowed size"
+                        return
+            except Exception as exc:  # noqa: BLE001 - any failure of the read ends the check, never the process
+                state["error"] = f"the page could not be read ({type(exc).__name__})"
+
+        worker = threading.Thread(target=pump, daemon=True)
+        worker.start()
+        worker.join(max(0.0, limit - time.monotonic()))
+        if worker.is_alive():
+            stop.set()
+            try:
+                response.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise HttpError("the page took too long to download")
+        if state["error"]:
+            raise HttpError(state["error"])
+        body = b"".join(chunks)
         try:
             return body.decode(charset.group(1) if charset else "utf-8", errors="replace")
         except LookupError:
             return body.decode("utf-8", errors="replace")
 
-    def request(self, method, url, *, json_body=None, want_json=True, want_text=False, follow_redirects=True, public_only=False) -> Response:
+    def request(self, method, url, *, json_body=None, want_json=True, want_text=False, follow_redirects=True, public_only=False, hop_ok=None, deadline=None) -> Response:
+        """`hop_ok(url)` is asked about EVERY address the request visits, redirects included, before anything is sent to it;
+        `deadline` is an absolute `time.monotonic()` time for the whole request (connect, redirects, download)."""
         current = url
         for _ in range(MAX_REDIRECTS + 1):
             parts = urlsplit(current)
             if parts.scheme != "https" or not parts.hostname:
                 raise HttpRefused("only https addresses are queried")
+            if hop_ok is not None and not hop_ok(current):
+                raise HttpRedirected(f"redirected to {parts.hostname}, which is not the cited source (another organisation or port)")
             if public_only:
                 _assert_public(parts.hostname)
-            response = self._send(method, current, json_body)
+            response = self._send(method, current, json_body, deadline)
             try:
                 location = response.headers.get("Location")
                 if response.status_code in (301, 302, 303, 307, 308) and follow_redirects and location:
@@ -432,7 +792,7 @@ class RequestsHttp:
                     payload = self._read_json(response)
                     if payload is None and response.status_code < 400:
                         raise HttpError("the answer is not valid JSON")
-                text = self._read_text(response) if want_text and method != "HEAD" and 200 <= response.status_code < 300 else None
+                text = self._read_text(response, deadline) if want_text and method != "HEAD" and 200 <= response.status_code < 300 else None
                 return Response(response.status_code, payload, location, text, current)
             finally:
                 response.close()
@@ -623,8 +983,10 @@ def offline_env() -> bool:
 class Evidence:
     """Runs the checks of one false-positive claim. Inject `http`, `cache`, `offline` and `now` in tests."""
 
-    def __init__(self, http=None, cache: FeedCache | None = None, *, offline: bool | None = None, now=None, epss_threshold: float = EPSS_THRESHOLD):
+    def __init__(self, http=None, cache: FeedCache | None = None, *, offline: bool | None = None, now=None, epss_threshold: float = EPSS_THRESHOLD,
+                 allowlist: Allowlist | None = None):
         self._http = http
+        self._allowlist = allowlist
         self.cache = cache if cache is not None else FeedCache(Paths.from_env().evidence_dir)
         self.offline = offline_env() if offline is None else offline
         self.now = now or (lambda: datetime.now(timezone.utc))
@@ -635,6 +997,16 @@ class Evidence:
         if self._http is None:
             self._http = RequestsHttp()
         return self._http
+
+    @property
+    def allowlist(self) -> Allowlist:
+        if self._allowlist is None:
+            self._allowlist = load_allowlist()
+        return self._allowlist
+
+    @allowlist.setter
+    def allowlist(self, value: Allowlist) -> None:
+        self._allowlist = value
 
     # -- plumbing
     def _get(self, url: str, **kwargs) -> Response:
@@ -685,33 +1057,74 @@ class Evidence:
         ]
 
     # -- D7 sources: the pages the agent cites
-    def check_sources(self, sources: Sequence[tuple[str, str]]) -> list[SourceResult]:
-        """Fetch each (url, quote) over https and say whether the page answers 2xx and contains the quote. Only the URL is sent."""
-        return [self._source(url, quote) for url, quote in sources]
+    def check_sources(self, sources: Sequence[tuple[str, str]], anchors: Sequence[str] = ()) -> list[SourceResult]:
+        """Fetch each (url, quote) over https and say whether it is an official source, answers 2xx, contains the quote as a reader
+        sees it (not negated) and mentions an anchor of the finding. Only the URL is sent. Bounded by TOTAL_DEADLINE altogether."""
+        limit = time.monotonic() + TOTAL_DEADLINE
+        results = [self._source(url, quote, list(anchors), limit) for url, quote in sources]
+        return _mark_duplicate_quotes(results)
 
-    def _source(self, url: str, quote: str) -> SourceResult:
+    def _source(self, url: str, quote: str, anchors: list[str], limit: float) -> SourceResult:
         host = urlsplit(url).hostname
         domain = registrable_domain(host) or str(host)
+
+        def result(status, detail="", http_status=None, org="", found=()):
+            return SourceResult(url, domain, quote, status, http_status, detail, org, tuple(found))
+
         if user_content_host(host):
-            return SourceResult(url, domain, quote, "refused", None, f"{host} is a hosting platform where anyone can publish: not an official source")
+            return result("refused", f"{host} is a hosting platform where anyone can publish: not an official source")
+        org = self.allowlist.org_of(host)
+        if org is None:
+            if self.allowlist.error:
+                return result("not_official", self.allowlist.error)
+            if any(label.startswith("xn--") for label in str(host).split(".")) or not str(host).isascii():
+                return result("not_official", "internationalized (xn--) host names are never official sources")
+            return result("not_official", f"{host} is not on the official-sources allowlist ({FP_SOURCES_FILE}); extending it is a reviewed pull request")
+        if quote_echoed_by_url(url, quote):
+            return result("quote_in_url", "the quote can be read out of the source URL itself: a page that echoes the request proves nothing", org=org)
         if self.offline:
-            return SourceResult(url, domain, quote, "unavailable", None, "offline (LABSEC_OFFLINE=1): the source was not fetched")
+            return result("unavailable", "offline (LABSEC_OFFLINE=1): the source was not fetched", org=org)
+        if limit - time.monotonic() <= 0:
+            return result("unavailable", "the time budget for all the sources of this claim is exhausted: the source was not fetched", org=org)
+
+        def same_organisation(hop: str) -> bool:
+            try:
+                port = urlsplit(hop).port
+            except ValueError:
+                return False
+            return port in (None, 443) and self.allowlist.org_of(urlsplit(hop).hostname) == org
+
+        deadline = min(limit, time.monotonic() + SOURCE_DEADLINE)
         try:
-            response = self.http.request("GET", url, want_json=False, want_text=True, public_only=True)
+            response = self.http.request("GET", url, want_json=False, want_text=True, public_only=True, hop_ok=same_organisation, deadline=deadline)
+        except HttpRedirected as exc:
+            return result("redirected", str(exc), org=org)
         except HttpRefused as exc:
-            return SourceResult(url, domain, quote, "refused", None, str(exc))
+            return result("refused", str(exc), org=org)
         except HttpError as exc:
-            return SourceResult(url, domain, quote, "unreachable", None, str(exc))
+            return result("unreachable", str(exc), org=org)
         if not 200 <= response.status < 300:
-            return SourceResult(url, domain, quote, "http_error", response.status, f"the source answers HTTP {response.status}")
-        final = registrable_domain(urlsplit(response.url).hostname) if response.url else domain
-        if final != domain:
-            return SourceResult(url, domain, quote, "redirected", response.status, f"redirected to another domain ({final}): that is not the cited source")
+            return result("http_error", f"the source answers HTTP {response.status}", response.status, org)
+        final = urlsplit(response.url).hostname if response.url else host
+        if self.allowlist.org_of(final) != org:
+            return result("redirected", f"redirected to {final}, which is not the cited source's organisation", response.status, org)
         if response.text is None:
-            return SourceResult(url, domain, quote, "unreadable", response.status, "the answer is not a text page within the size limit")
-        if not quote_in_page(quote, response.text):
-            return SourceResult(url, domain, quote, "quote_missing", response.status, "the page does not contain the quoted text")
-        return SourceResult(url, domain, quote, "verified", response.status, "the quote is on the page")
+            return result("unreadable", "the answer is not a text page within the size limit", response.status, org)
+        try:
+            texts = page_texts(response.text)
+        except PageTooComplex as exc:
+            return result("unreadable", str(exc), response.status, org)
+        state = quote_status(quote, texts)
+        if state == "missing":
+            return result("quote_missing", "the page does not contain the quoted text as a reader sees it", response.status, org)
+        if state == "negated":
+            return result("negated", "the page puts a negation (not, never, no longer, n't) right before the quoted text: it says the opposite", response.status, org)
+        found = anchors_in(texts, anchors)
+        if not found:
+            if not anchors:
+                return result("no_anchor", "the finding has no CWE, CVE/GHSA or rule id to tie a source to it: add --topic <a word of the finding's title, description or rule id>", response.status, org)
+            return result("no_anchor", f"the page mentions none of the finding's anchors ({', '.join(anchors[:6])}): it is not about this finding", response.status, org)
+        return result("verified", "the quote is on the page", response.status, org, found)
 
     # -- CISA KEV
     def _kev(self, cves: list[str]) -> Check:
