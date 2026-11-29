@@ -1,14 +1,20 @@
 """Triage over the DefectDojo API: list findings compactly, classify, mark false positives (with a reason).
 
-Rules: the agent can mark a false positive only with a verifiable file:line reason, can
-revert its own marks, and NEVER accepts a risk. Nothing here reads raw reports or prints descriptions/payloads.
+Rules: the agent can mark a false positive only with a closed justification label, a verifiable file:line reason and
+evidence checks against public data (see `labsec.evidence`); Critical/High and doubtful marks are only PROPOSED until a
+human runs `approve-fp` in a terminal. The agent can revert its own marks and NEVER accepts a risk. Nothing here reads
+raw reports or prints descriptions/payloads.
 """
 
 from __future__ import annotations
 
+import getpass
+import os
 import re
+from datetime import timedelta
 from datetime import datetime, timezone
 
+from labsec import evidence as ev
 from labsec.dojo import SEVERITY_BLOCKING, DojoClient, DojoNotFound
 from labsec.knowledge import explanation  # noqa: F401  (re-exported for callers)
 from labsec.project import UsageError
@@ -17,7 +23,8 @@ from labsec.redact import redact
 TAG_FP = "labsec-fp"
 TAG_TP = "labsec-triaged-tp"
 TAG_CONFIRM = "labsec-to-confirm"
-LABSEC_TAGS = (TAG_FP, TAG_TP, TAG_CONFIRM)
+TAG_FP_PROPOSED = "labsec-fp-proposed"
+LABSEC_TAGS = (TAG_FP, TAG_TP, TAG_CONFIRM, TAG_FP_PROPOSED)
 
 SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
 _SEV_RANK = {name: index for index, name in enumerate(SEVERITIES)}
@@ -26,6 +33,7 @@ STATES = ("untriaged", "true-positive", "to-confirm", "false-positive", "risk-ac
 
 FINDINGS_SCHEMA = "labsec.findings/v1"
 MARK_SCHEMA = "labsec.mark/v1"
+FP_REVIEW_SCHEMA = "labsec.fp-review/v1"
 
 # `path/to/file.ext:42` (or `File.cs:42-50`): the verifiable location a false-positive reason must carry.
 FILE_LINE = re.compile(r"(?<![\w./\\-])(?P<path>[\w./\\-]*[A-Za-z][\w./\\-]*):(?P<line>\d+)(?:-\d+)?(?!\d)")
@@ -56,7 +64,7 @@ def triage_state(finding: dict) -> str:
     if TAG_TP in tags:
         return "true-positive"
     # A human cleared the false-positive flag of an agent mark: that is a disagreement, not a new finding.
-    if TAG_CONFIRM in tags or TAG_FP in tags:
+    if TAG_CONFIRM in tags or TAG_FP in tags or TAG_FP_PROPOSED in tags:
         return "to-confirm"
     return "untriaged"
 
@@ -267,24 +275,126 @@ def _refuse_if_risk_accepted(finding: dict) -> None:
         raise UsageError(f"finding {finding['id']} is risk-accepted by a human reviewer: LabSecurity does not touch it")
 
 
-def mark_false_positive(dojo: DojoClient, finding_id: int, reason: str | None) -> dict:
+def actor() -> str:
+    """Who marks: `LABSEC_ACTOR` or "agent"."""
+    return " ".join((os.environ.get("LABSEC_ACTOR") or "agent").split())[:60]
+
+
+def approver() -> str:
+    """Who approves: `LABSEC_ACTOR` or the OS user."""
+    name = os.environ.get("LABSEC_ACTOR") or getpass.getuser()
+    return " ".join(name.split())[:60]
+
+
+def review_date(today: str | None = None) -> str:
+    base = datetime.strptime(today or _today(), "%Y-%m-%d")
+    return (base + timedelta(days=ev.REVIEW_DAYS)).strftime("%Y-%m-%d")
+
+
+def _checks_text(checks) -> str:
+    return "; ".join(c.line() for c in checks if c.status != "not_applicable") or "none applicable"
+
+
+def _fp_note(kind: str, finding_id: int, *, justification, evidence_url, checks, review_by, clean, reasons=()) -> str:
+    who = actor()
+    head = f"LabSecurity {_today()}: "
+    if kind == "proposed":
+        head += f"PROPOSED FALSE POSITIVE by the agent (needs a human: {'; '.join(reasons)})."
+    else:
+        head += "marked FALSE POSITIVE by the agent."
+    parts = [head, f"Actor: {who}.", f"Justification: {justification}."]
+    if evidence_url:
+        parts.append(f"Evidence URL: {evidence_url}.")
+    parts.append(f"Checks: {_checks_text(checks)}.")
+    parts.append(f"Review by: {review_by}.")
+    parts.append(f"Reason: {clean}")
+    if kind == "proposed":
+        parts.append(f"Next: a human runs `labsec approve-fp {finding_id}` in a terminal, or `labsec reject-fp {finding_id} --note \"...\"`.")
+    else:
+        parts.append(f"Revert with: labsec unmark-fp {finding_id}")
+    return redact(" ".join(parts))
+
+
+def mark_false_positive(
+    dojo: DojoClient,
+    finding_id: int,
+    reason: str | None,
+    *,
+    justification: str | None = None,
+    evidence_url: str | None = None,
+    runner=None,
+) -> dict:
+    """Check the claim against public data, then accept it, only propose it, or reject it (nothing written)."""
+    label = ev.validate_justification(justification)
+    url = ev.validate_evidence_url(evidence_url, label)
     clean = validate_reason(reason)
     finding = _load(dojo, finding_id)
     _refuse_if_risk_accepted(finding)
-    if finding.get("false_p") and TAG_FP in (finding.get("tags") or []):
-        return _result(dojo, finding, "mark-fp", False, reason=clean)
+    tags = finding.get("tags") or []
+    extra = {"justification": label, "evidence_url": url, "reason": clean}
+    if finding.get("false_p") and TAG_FP in tags:
+        return _result(dojo, finding, "mark-fp", False, outcome="accepted", checks=[], review_by=None, **extra)
+    if TAG_FP_PROPOSED in tags and not finding.get("false_p"):
+        return _result(dojo, finding, "mark-fp", False, outcome="proposed", checks=[], review_by=None, reasons=[], **extra)
+    checks = (runner or ev.Evidence()).check(dojo, finding, label, url)
+    decision = ev.decide(finding.get("severity"), checks)
+    check_rows = [c.as_dict() for c in checks]
+    review_by = review_date()
+    if decision.outcome == "rejected":
+        return _result(dojo, finding, "mark-fp", False, outcome="rejected", checks=check_rows, review_by=None, reasons=list(decision.reasons), **extra)
+    kind = "proposed" if decision.outcome == "proposed" else "accepted"
     # Note first: a false positive without its reason would break "verifiable reason".
     dojo.add_note(
         finding_id,
-        f"LabSecurity {_today()}: marked FALSE POSITIVE by the agent. Reason: {clean} "
-        f"Revert with: labsec unmark-fp {finding_id}",
+        _fp_note(kind, finding_id, justification=label, evidence_url=url, checks=checks, review_by=review_by, clean=clean, reasons=decision.reasons),
     )
-    payload = {"false_p": True, "active": False, "tags": _tags_after(finding, add=[TAG_FP], remove=[TAG_TP, TAG_CONFIRM])}
+    if kind == "proposed":
+        # Tags only: the finding stays active and blocking until a human approves it.
+        payload = {"tags": _tags_after(finding, add=[TAG_CONFIRM, TAG_FP_PROPOSED], remove=[TAG_TP, TAG_FP])}
+        dojo.update_finding(finding_id, payload)
+        updated = {**finding, "tags": payload["tags"]}
+    else:
+        payload = {"false_p": True, "active": False, "tags": _tags_after(finding, add=[TAG_FP], remove=[TAG_TP, TAG_CONFIRM, TAG_FP_PROPOSED])}
+        if finding.get("verified"):
+            payload["verified"] = False  # DefectDojo rejects verified false positives
+        dojo.update_finding(finding_id, payload)
+        updated = {**finding, "false_p": True, "active": False, "tags": payload["tags"]}
+    return _result(dojo, updated, "mark-fp", True, outcome=kind, checks=check_rows, review_by=review_by, reasons=list(decision.reasons), **extra)
+
+
+def approve_false_positive(dojo: DojoClient, finding_id: int, who: str | None = None) -> dict:
+    """Turn a proposal into a real false positive. Only `labsec approve-fp` after a human typed the id calls this."""
+    finding = _load(dojo, finding_id)
+    _refuse_if_risk_accepted(finding)
+    if TAG_FP_PROPOSED not in (finding.get("tags") or []):
+        raise UsageError(f"finding {finding_id} is not a proposed false positive (it has no {TAG_FP_PROPOSED} tag): nothing to approve")
+    name = who or approver()
+    review_by = review_date()
+    dojo.add_note(
+        finding_id,
+        redact(f"LabSecurity {_today()}: false-positive proposal approved by {name} on {_today()}. Review by: {review_by}. Revert with: labsec unmark-fp {finding_id}"),
+    )
+    payload = {"false_p": True, "active": False, "tags": _tags_after(finding, add=[TAG_FP], remove=[TAG_FP_PROPOSED, TAG_CONFIRM, TAG_TP])}
     if finding.get("verified"):
-        payload["verified"] = False  # DefectDojo rejects verified false positives
+        payload["verified"] = False
     dojo.update_finding(finding_id, payload)
     updated = {**finding, "false_p": True, "active": False, "tags": payload["tags"]}
-    return _result(dojo, updated, "mark-fp", True, reason=clean)
+    return _result(dojo, updated, "approve-fp", True, approved_by=name, review_by=review_by)
+
+
+def reject_false_positive(dojo: DojoClient, finding_id: int, note: str | None) -> dict:
+    """Withdraw a proposal: the finding stays open, blocking and to confirm. Needs no terminal (it only keeps it blocking)."""
+    text = redact(" ".join((note or "").split()))[:MAX_REASON]
+    if not text:
+        raise UsageError("reject-fp needs --note \"<why the proposal is withdrawn>\"")
+    finding = _load(dojo, finding_id)
+    _refuse_if_risk_accepted(finding)
+    if TAG_FP_PROPOSED not in (finding.get("tags") or []):
+        raise UsageError(f"finding {finding_id} is not a proposed false positive (it has no {TAG_FP_PROPOSED} tag)")
+    dojo.add_note(finding_id, f"LabSecurity {_today()}: false-positive proposal withdrawn. {text}")
+    tags = _tags_after(finding, add=[TAG_CONFIRM], remove=[TAG_FP_PROPOSED])
+    dojo.update_finding(finding_id, {"tags": tags})
+    return _result(dojo, {**finding, "tags": tags}, "reject-fp", True, note=text)
 
 
 def unmark_false_positive(dojo: DojoClient, finding_id: int) -> dict:
@@ -299,7 +409,7 @@ def unmark_false_positive(dojo: DojoClient, finding_id: int) -> dict:
     dojo.add_note(finding_id, f"LabSecurity {_today()}: false-positive mark reverted. The finding is open again.")
     # DefectDojo sets is_mitigated when a finding is deactivated as a false positive, so `is_mitigated` is not
     # evidence of a fix here: the next re-scan closes the finding again if the code was really fixed.
-    payload = {"false_p": False, "active": True, "tags": _tags_after(finding, remove=[TAG_FP])}
+    payload = {"false_p": False, "active": True, "tags": _tags_after(finding, remove=[TAG_FP, TAG_FP_PROPOSED])}
     dojo.update_finding(finding_id, payload)
     updated = {**finding, "false_p": False, "active": True, "is_mitigated": False, "tags": payload["tags"]}
     return _result(dojo, updated, "unmark-fp", True)
@@ -340,30 +450,167 @@ def mark_to_confirm(dojo: DojoClient, finding_id: int, note: str | None = None) 
 def render_mark_text(result: dict) -> str:
     item = result["finding"]
     base = f"#{item['id']} {item['severity']} {where(item)} {item['title']}"
+    action = result["action"]
+    if action == "mark-fp" and result.get("outcome") == "proposed" and result["changed"]:
+        lines = [f"PROPOSED false positive (needs a human): {base}", f"triage={item['triage']} | {item['url']}"]
+        lines.append("why: " + "; ".join(result.get("reasons") or ["a human must confirm"]))
+        for check in result.get("checks", []):
+            if check["status"] in ("needs_human", "unavailable"):
+                lines.append(f"check: {ev.Check(**check).line()}")
+        lines.append(f"justification: {result['justification']} | reason: {result['reason']}")
+        lines.append(f"still open and blocking: a human runs `labsec approve-fp {item['id']}` in a terminal, or `labsec reject-fp {item['id']} --note \"...\"`")
+        return "\n".join(lines)
     verbs = {
         "mark-fp": "marked FALSE POSITIVE",
         "unmark-fp": "false-positive mark REVERTED",
         "mark-tp": "marked TRUE POSITIVE",
         "mark-to-confirm": "marked TO CONFIRM",
+        "approve-fp": "false positive APPROVED",
+        "reject-fp": "false-positive proposal WITHDRAWN",
     }
-    verb = verbs[result["action"]] if result["changed"] else f"no change ({verbs[result['action']]} already applied)"
+    if action == "approve-fp":
+        lines = [f"{verbs[action]} (approved by {result['approved_by']} on {_today()}): {base}", f"triage={item['triage']} | {item['url']}"]
+        lines.append(f"review by: {result['review_by']}")
+        lines.append(f"revert: labsec unmark-fp {item['id']}")
+        return "\n".join(lines)
+    if action == "reject-fp":
+        return "\n".join([f"{verbs[action]}: {base}", f"triage={item['triage']} | {item['url']}", f"note: {result['note']}"])
+    verb = verbs[action] if result["changed"] else f"no change ({verbs[action]} already applied)"
     lines = [f"{verb}: {base}", f"triage={item['triage']} | {item['url']}"]
     if result.get("reason") and result["changed"]:
+        if result.get("justification"):
+            lines.append(f"justification: {result['justification']}")
+            if result.get("evidence_url"):
+                lines.append(f"evidence: {result['evidence_url']}")
+            shown = [ev.Check(**c).line() for c in result.get("checks", []) if c["status"] != "not_applicable"]
+            if shown:
+                lines.append("checks: " + "; ".join(shown))
+            lines.append(f"review by: {result['review_by']}")
         lines.append(f"reason: {result['reason']}")
         lines.append(f"revert: labsec unmark-fp {item['id']}")
     return "\n".join(lines)
 
 
+def proposal(dojo: DojoClient, finding_id: int) -> dict:
+    """A proposed false positive as the human must see it before approving."""
+    finding = _load(dojo, finding_id)
+    _refuse_if_risk_accepted(finding)
+    if TAG_FP_PROPOSED not in (finding.get("tags") or []):
+        raise UsageError(f"finding {finding_id} is not a proposed false positive (it has no {TAG_FP_PROPOSED} tag): nothing to approve")
+    record = _from_notes(_notes_of(dojo, finding_id))
+    return {"finding": view_of(dojo, finding), **record}
+
+
+def render_proposal_text(data: dict) -> str:
+    item = data["finding"]
+    lines = [
+        f"Proposed false positive: #{item['id']} {item['severity']} {where(item)} {item['title']}",
+        f"  {item['url']}",
+        f"  justification: {data['justification'] or '?'}",
+        f"  reason: {data['reason'] or 'no reason recorded'}",
+        f"  needs a human because: {data['why'] or 'see the notes in DefectDojo'}",
+    ]
+    if data["evidence_url"]:
+        lines.append(f"  evidence: {data['evidence_url']}")
+    return "\n".join(lines)
+
+
+def render_rejected_text(result: dict) -> str:
+    item = result["finding"]
+    lines = [f"REJECTED false positive: #{item['id']} {item['severity']} {where(item)} {item['title']}"]
+    for check in result["checks"]:
+        if check["status"] == "rejected":
+            source = f" <{check['source']}>" if check.get("source") else ""
+            lines.append(f"  {check['name']}: {check['detail']}{source}")
+    lines.append("nothing was changed in DefectDojo")
+    return "\n".join(lines)
+
+
+_NOTE_END = (" Revert with:", " Next:")
+
+
+def _notes_of(dojo: DojoClient, finding_id: int) -> list[str]:
+    try:
+        return [str(n.get("entry", "")) for n in dojo.notes(finding_id)]
+    except Exception:  # noqa: BLE001 - the report must still render without the notes
+        return []
+
+
+def _from_notes(entries: list[str]) -> dict:
+    """Newest value of each field recorded by LabSecurity notes (justification, review date, reason, proposal reasons)."""
+    record = {"reason": None, "justification": None, "review_by": None, "evidence_url": None, "why": None}
+    for entry in reversed(entries):
+        if "FALSE POSITIVE" not in entry and "false-positive proposal approved" not in entry:
+            continue
+        if record["reason"] is None and "Reason: " in entry and ("marked FALSE POSITIVE" in entry or "PROPOSED FALSE POSITIVE" in entry):
+            reason = entry.split("Reason: ", 1)[1]
+            for end in _NOTE_END:
+                reason = reason.split(end, 1)[0]
+            record["reason"] = redact(reason)[:MAX_REASON]
+        for key, pattern in (
+            ("justification", r"Justification: (\w+)\."),
+            ("review_by", r"Review by: (\d{4}-\d{2}-\d{2})"),
+            ("evidence_url", r"Evidence URL: (\S+?)\. "),
+            ("why", r"needs a human: (.*?)\)\. Actor:"),
+        ):
+            if record[key] is None:
+                match = re.search(pattern, entry)
+                if match:
+                    record[key] = match.group(1)
+    # An approval note only carries the new review date: the justification comes from the proposal.
+    for entry in reversed(entries):
+        if "false-positive proposal approved" in entry:
+            match = re.search(r"Review by: (\d{4}-\d{2}-\d{2})", entry)
+            if match:
+                record["review_by"] = match.group(1)
+            break
+    return record
+
+
 def reason_of(dojo: DojoClient, finding_id: int) -> str | None:
     """The reason stored in the LabSecurity note of a false positive (read from DefectDojo notes)."""
-    try:
-        notes = dojo.notes(finding_id)
-    except Exception:  # noqa: BLE001 - the report must still render without the note
-        return None
-    for note in reversed(notes):
-        entry = str(note.get("entry", ""))
-        marker = "Reason: "
-        if "marked FALSE POSITIVE" in entry and marker in entry:
-            reason = entry.split(marker, 1)[1].split(" Revert with:", 1)[0]
-            return redact(reason)[:MAX_REASON]
-    return None
+    return _from_notes(_notes_of(dojo, finding_id))["reason"]
+
+
+def fp_record(dojo: DojoClient, finding_id: int, finding: dict | None = None) -> dict:
+    """What the notes say about a false positive; `legacy` = marked by LabSecurity before justifications existed."""
+    finding = finding or _load(dojo, finding_id)
+    record = _from_notes(_notes_of(dojo, finding_id))
+    record["legacy"] = TAG_FP in (finding.get("tags") or []) and record["justification"] is None
+    return record
+
+
+def fp_review(dojo: DojoClient, slug: str | None = None) -> dict:
+    """Read-only: false positives past their review date and legacy marks that carry no evidence."""
+    filters = {"false_p": "true"}
+    if slug:
+        filters["test__engagement__product"] = product_of(dojo, slug)["id"]
+    today = _today()
+    due, legacy = [], []
+    for finding in sorted(dojo.findings(**filters), key=sort_key):
+        if TAG_FP not in (finding.get("tags") or []):
+            continue  # set in the DefectDojo UI by a person: not LabSecurity's to review
+        record = fp_record(dojo, finding["id"], finding)
+        item = {
+            **{k: v for k, v in view_of(dojo, finding).items() if k in ("id", "severity", "title", "file", "line", "url")},
+            "reason": record["reason"],
+            "justification": record["justification"],
+            "review_by": record["review_by"],
+        }
+        if record["legacy"]:
+            legacy.append({**item, "status": "legacy, no evidence"})
+        elif record["review_by"] and record["review_by"] <= today:
+            due.append({**item, "status": "review-due"})
+    return {"schema": FP_REVIEW_SCHEMA, "project": slug, "today": today, "review_due": due, "legacy": legacy}
+
+
+def render_fp_review_text(data: dict) -> str:
+    scope = data["project"] or "every product"
+    lines = [f"{scope}: {len(data['review_due'])} false positive(s) past their review date, {len(data['legacy'])} legacy mark(s) with no evidence"]
+    for item in data["review_due"]:
+        lines.append(f"#{item['id']} {item['severity']} {where(item)} review due since {item['review_by']} ({item['justification']}): {item['reason']}")
+    for item in data["legacy"]:
+        lines.append(f"#{item['id']} {item['severity']} {where(item)} legacy, no evidence: {item['reason'] or 'no reason recorded'}")
+    if data["review_due"] or data["legacy"]:
+        lines.append("re-check each one; revert with `labsec unmark-fp <id>` or mark it again with `labsec mark-fp <id> --justification ...`")
+    return "\n".join(lines)

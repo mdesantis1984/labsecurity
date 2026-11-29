@@ -14,7 +14,7 @@ exit codes (scan): 0 ok | 1 usage, unknown category or invalid .appsec.yml | 2 b
 A --category run is PARTIAL: its 0 is not a pass (the summary says partial: true); only `labsec gate` answers PASS.
 
 subcommands (triage, report, tasks, gate; `bin/labsec <command> --help`, same program as `bin/scan`):
-  findings | report | mark-fp | unmark-fp | mark | tasks | verify-closed | gate
+  findings | report | mark-fp | approve-fp | reject-fp | unmark-fp | fp-review | mark | tasks | verify-closed | gate
 A project directory named like a subcommand must be written with a path (./findings).
 """
 

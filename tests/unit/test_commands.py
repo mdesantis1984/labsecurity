@@ -2,6 +2,7 @@ import json
 
 import pytest
 from fake_dojo import FakeDojo, finding
+from fake_http import clean_evidence
 
 from labsec import cli, commands
 from labsec.project import resolve_project
@@ -23,6 +24,7 @@ def dd(monkeypatch, tmp_path):
         tests={1: {"title": "opengrep", "engagement": 10}, 2: {"title": "gitleaks", "engagement": 10}},
     )
     monkeypatch.setattr(commands, "connect", lambda: fake)
+    monkeypatch.setattr(commands, "make_evidence", clean_evidence)  # no network: every public check has nothing against it
     return fake
 
 
@@ -66,13 +68,19 @@ def test_report_markdown_json_and_pr_body(dd, capsys):
 
 
 def test_mark_fp_requires_a_valid_reason_and_confirms(dd, capsys):
-    code, out, err = run(capsys, "mark-fp", "2", "--reason", "looks fine")
+    code, out, err = run(capsys, "mark-fp", "4", "--justification", "rule_misfire", "--reason", "looks fine")
     assert code == 1 and "file:line" in err and dd.writes() == []
-    code, out, _ = run(capsys, "mark-fp", "2", "--reason", REASON)
-    assert code == 0 and "marked FALSE POSITIVE: #2 High Api/Program.cs:14" in out and "labsec unmark-fp 2" in out
-    assert dd.store[2]["false_p"] is True and TAG_FP in dd.store[2]["tags"]
-    code, out, _ = run(capsys, "unmark-fp", "2")
-    assert code == 0 and "REVERTED" in out and dd.store[2]["false_p"] is False
+    code, out, _ = run(capsys, "mark-fp", "4", "--justification", "rule_misfire", "--reason", REASON)
+    assert code == 0 and "marked FALSE POSITIVE: #4 Medium" in out and "labsec unmark-fp 4" in out
+    assert dd.store[4]["false_p"] is True and TAG_FP in dd.store[4]["tags"]
+    code, out, _ = run(capsys, "unmark-fp", "4")
+    assert code == 0 and "REVERTED" in out and dd.store[4]["false_p"] is False
+
+
+def test_mark_fp_on_a_high_finding_is_only_a_proposal(dd, capsys):
+    code, out, _ = run(capsys, "mark-fp", "2", "--justification", "rule_misfire", "--reason", REASON)
+    assert code == 0 and out.startswith("PROPOSED false positive (needs a human): #2 High Api/Program.cs:14")
+    assert dd.store[2]["false_p"] is False and dd.store[2]["active"] is True
 
 
 def test_mark_fp_has_no_way_to_omit_the_reason(dd, capsys):

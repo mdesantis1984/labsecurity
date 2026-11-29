@@ -1,0 +1,651 @@
+"""Evidence checks for false positives (D3) over public feeds (D2).
+
+`labsec mark-fp` does not take the agent's word: the claim is checked against CISA KEV, FIRST EPSS, OSV, the verified
+TruffleHog findings of the same product and the evidence URL. Every check answers one of:
+
+  pass | not_applicable        nothing against the claim
+  needs_human | unavailable    a person must decide (unavailable = fail closed: bad or missing data is never a pass)
+  rejected                     the public data contradicts the claim
+
+Only public identifiers (CVE and GHSA ids) and the evidence URL the caller typed leave the machine: never code, file
+paths, project names or secrets. Feeds are cached under the data root (24 h, with a last-good copy for up to 7 days)
+and `LABSEC_OFFLINE=1` makes every network check `unavailable`. The HTTP client is injectable, so tests use fakes.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import socket
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+
+from labsec import __version__
+from labsec.config import Paths, private_dir
+from labsec.dojo import DojoError
+from labsec.project import UsageError
+
+# ----------------------------------------------------------------------------- labels (OpenVEX status justifications)
+OPENVEX_URL = "https://github.com/openvex/spec/blob/main/OPENVEX-SPEC.md#status-justifications"
+JUSTIFICATIONS = {
+    "component_not_present": "the vulnerable component is not part of the product (OpenVEX)",
+    "vulnerable_code_not_present": "the component is there, but the vulnerable code is not (OpenVEX)",
+    "vulnerable_code_not_in_execute_path": "the vulnerable code can never be executed (OpenVEX)",
+    "vulnerable_code_cannot_be_controlled_by_adversary": "no attacker can reach or influence the vulnerable code (OpenVEX)",
+    "inline_mitigations_already_exist": "the product already has a mitigation that stops the exploit (OpenVEX)",
+    "test_only": "the code only runs in tests or fixtures",
+    "generated_code": "generated code that is never edited or deployed by hand",
+    "rule_misfire": "the rule matched something that is not the pattern it describes",
+}
+# Labels that claim a mitigation or an adversary that cannot reach the code: the claim needs a public document.
+EVIDENCE_REQUIRED = frozenset({"vulnerable_code_cannot_be_controlled_by_adversary", "inline_mitigations_already_exist"})
+# Labels that claim the vulnerable component or code is not there: OSV can contradict them.
+NOT_PRESENT_LABELS = frozenset({"component_not_present", "vulnerable_code_not_present"})
+
+# ----------------------------------------------------------------------------- public sources
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+KEV_PAGE = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+EPSS_URL = "https://api.first.org/data/v1/epss"
+OSV_URL = "https://api.osv.dev/v1/vulns/"
+OSV_PAGE = "https://osv.dev/vulnerability/"
+
+EPSS_THRESHOLD = 0.1
+TTL = {"kev": timedelta(hours=24), "epss": timedelta(hours=24), "osv": timedelta(hours=24)}
+MAX_STALE = timedelta(days=7)
+REVIEW_DAYS = 90
+MAX_IDS = 20
+MAX_ALIASES = 3
+MAX_BYTES = 16 * 1024 * 1024
+MAX_REDIRECTS = 3
+MAX_URL = 500
+
+CVE_ID = re.compile(r"^CVE-\d{4}-\d{4,}$")
+_ID_IN_TEXT = re.compile(r"(?<![\w-])(CVE-\d{4}-\d{4,}|GHSA(?:-[2-9cfghjmpqrvwx]{4}){3})(?![\w-])", re.IGNORECASE)
+
+
+# ----------------------------------------------------------------------------- input validation
+def validate_justification(label: str | None) -> str:
+    value = (label or "").strip()
+    if value in JUSTIFICATIONS:
+        return value
+    listing = ", ".join(JUSTIFICATIONS)
+    if not value:
+        raise UsageError(f"--justification is required: one of {listing} (OpenVEX: {OPENVEX_URL})")
+    raise UsageError(f"unknown --justification {label!r}: use one of {listing} (OpenVEX: {OPENVEX_URL})")
+
+
+def validate_evidence_url(url: str | None, label: str) -> str | None:
+    text = (url or "").strip()
+    if not text:
+        if label in EVIDENCE_REQUIRED:
+            raise UsageError(f"--justification {label} claims a mitigation or adversary control: --evidence-url https://... is required")
+        return None
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname
+        username = parts.username
+    except ValueError:
+        host, username, parts = None, None, None
+    if parts is None or parts.scheme != "https" or not host or username is not None or parts.password or re.search(r"\s", text) or len(text) > MAX_URL:
+        raise UsageError("--evidence-url must be a plain https URL (https://host/path, no credentials, up to 500 characters)")
+    return text
+
+
+def finding_ids(finding: dict) -> list[str]:
+    """CVE and GHSA ids of a finding: `vulnerability_ids`, the rule id and the title (the same sources triage reads)."""
+    sources: list[str] = []
+    for item in finding.get("vulnerability_ids") or []:
+        sources.append(str(item.get("vulnerability_id", "") if isinstance(item, dict) else item))
+    sources += [str(finding.get("vuln_id_from_tool") or ""), str(finding.get("title") or "")]
+    found: list[str] = []
+    for text in sources:
+        for match in _ID_IN_TEXT.finditer(text):
+            ident = match.group(1)
+            ident = ident.upper() if ident[:3].upper() == "CVE" else "GHSA-" + ident[5:].lower()
+            if ident not in found:
+                found.append(ident)
+    return found[:MAX_IDS]
+
+
+# ----------------------------------------------------------------------------- results
+@dataclass(frozen=True)
+class Check:
+    name: str
+    status: str
+    detail: str
+    source: str | None = None
+
+    def as_dict(self) -> dict:
+        return {"name": self.name, "status": self.status, "detail": self.detail, "source": self.source}
+
+    def line(self) -> str:
+        if self.status == "not_applicable":
+            return f"{self.name}=not_applicable"
+        source = f" <{self.source}>" if self.source else ""
+        return f"{self.name}={self.status} ({self.detail}){source}"
+
+
+@dataclass(frozen=True)
+class Decision:
+    outcome: str  # accepted | proposed | rejected
+    reasons: tuple[str, ...]
+
+
+def decide(severity: str | None, checks) -> Decision:
+    """rejected when any check contradicts the claim; proposed for Critical/High or any check a human must settle."""
+    rejected = [f"{c.name}: {c.detail}" for c in checks if c.status == "rejected"]
+    if rejected:
+        return Decision("rejected", tuple(rejected))
+    reasons = []
+    if severity in ("Critical", "High"):
+        reasons.append(f"severity {severity}: a human approves every Critical/High false positive")
+    reasons += [f"{c.name}={c.status}" for c in checks if c.status in ("needs_human", "unavailable")]
+    return Decision("proposed" if reasons else "accepted", tuple(reasons))
+
+
+# ----------------------------------------------------------------------------- HTTP
+class HttpError(RuntimeError):
+    """The request could not be completed (network, timeout, server error, oversized or invalid answer)."""
+
+
+class HttpRefused(HttpError):
+    """The request was refused on purpose (not https, a non-public address, a redirect to http)."""
+
+
+@dataclass(frozen=True)
+class Response:
+    status: int
+    payload: object = None
+    location: str | None = None
+
+
+def _assert_public(host: str) -> None:
+    lowered = host.lower().rstrip(".")
+    if lowered == "localhost" or lowered.endswith((".localhost", ".local", ".internal")):
+        raise HttpRefused(f"{host} is not a public address")
+    try:
+        addresses = [ipaddress.ip_address(lowered)]
+    except ValueError:
+        try:
+            addresses = [ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(lowered, None)]
+        except OSError as exc:
+            raise HttpError(f"cannot resolve {host}") from exc
+    if not addresses or any(not address.is_global for address in addresses):
+        raise HttpRefused(f"{host} resolves to a non-public address")
+
+
+class RequestsHttp:
+    """`requests` with timeouts, a small retry and no proxy from the environment (only `LABSEC_EVIDENCE_PROXY`)."""
+
+    def __init__(self, *, session=None, retries: int = 2, backoff: float = 0.5, sleep=time.sleep, timeout=(5, 20), proxy: str | None = None):
+        import requests
+
+        self._requests = requests
+        self.session = session or requests.Session()
+        self.session.trust_env = False
+        self.session.headers["User-Agent"] = f"labsecurity-evidence/{__version__}"
+        self.retries, self.backoff, self.sleep, self.timeout = retries, backoff, sleep, timeout
+        chosen = proxy or os.environ.get("LABSEC_EVIDENCE_PROXY")
+        self.proxies = {"https": chosen} if chosen else None
+
+    def _send(self, method: str, url: str, json_body):
+        options = {"timeout": self.timeout, "allow_redirects": False, "stream": True}
+        if json_body is not None:
+            options["json"] = json_body
+        if self.proxies:
+            options["proxies"] = self.proxies
+        reason = "unknown"
+        for attempt in range(self.retries + 1):
+            try:
+                response = self.session.request(method, url, **options)
+            except self._requests.RequestException as exc:
+                reason = type(exc).__name__
+            else:
+                if response.status_code != 429 and response.status_code < 500:
+                    return response
+                reason = f"HTTP {response.status_code}"
+                response.close()
+            if attempt < self.retries:
+                self.sleep(self.backoff * (2**attempt))
+        raise HttpError(f"{urlsplit(url).hostname} unreachable ({reason})")
+
+    @staticmethod
+    def _read_json(response):
+        body = b""
+        for chunk in response.iter_content(65536):
+            body += chunk
+            if len(body) > MAX_BYTES:
+                raise HttpError("the answer is larger than the allowed size")
+        try:
+            return json.loads(body.decode("utf-8")) if body else None
+        except (ValueError, UnicodeDecodeError):
+            return None
+
+    def request(self, method, url, *, json_body=None, want_json=True, follow_redirects=True, public_only=False) -> Response:
+        current = url
+        for _ in range(MAX_REDIRECTS + 1):
+            parts = urlsplit(current)
+            if parts.scheme != "https" or not parts.hostname:
+                raise HttpRefused("only https addresses are queried")
+            if public_only:
+                _assert_public(parts.hostname)
+            response = self._send(method, current, json_body)
+            try:
+                location = response.headers.get("Location")
+                if response.status_code in (301, 302, 303, 307, 308) and follow_redirects and location:
+                    current = urljoin(current, location)
+                    continue
+                payload = None
+                if want_json and method != "HEAD":
+                    payload = self._read_json(response)
+                    if payload is None and response.status_code < 400:
+                        raise HttpError("the answer is not valid JSON")
+                return Response(response.status_code, payload, location)
+            finally:
+                response.close()
+        raise HttpError("too many redirects")
+
+
+# ----------------------------------------------------------------------------- cache
+class FeedError(RuntimeError):
+    """A feed could not be fetched or did not match its schema."""
+
+
+class FeedUnavailable(RuntimeError):
+    """No usable data (fresh or last good) for a feed."""
+
+
+@dataclass(frozen=True)
+class CacheEntry:
+    fetched_at: datetime
+    data: object
+
+
+def _parse_time(value) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+class FeedCache:
+    """JSON files `<dir>/<source>.json` (mode 600): `{"version": 1, "entries": {key: {"fetched_at", "data"}}}`.
+
+    Without a directory the cache lives only in memory. A damaged file is ignored; a failed write is never fatal.
+    """
+
+    def __init__(self, directory):
+        self.directory = Path(directory) if directory else None
+        self._memory: dict[str, dict] = {}
+
+    def _load(self, source: str) -> dict:
+        if self.directory is None:
+            return self._memory.setdefault(source, {})
+        try:
+            raw = json.loads((self.directory / f"{source}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        entries = raw.get("entries") if isinstance(raw, dict) and raw.get("version") == 1 else None
+        return entries if isinstance(entries, dict) else {}
+
+    def get(self, source: str, key: str, validate) -> CacheEntry | None:
+        entry = self._load(source).get(key)
+        if not isinstance(entry, dict):
+            return None
+        stamp = _parse_time(entry.get("fetched_at"))
+        if stamp is None or "data" not in entry:
+            return None
+        try:
+            valid = validate(entry["data"])
+        except (TypeError, ValueError, KeyError, AttributeError):
+            valid = False
+        return CacheEntry(stamp, entry["data"]) if valid else None
+
+    def put(self, source: str, key: str, data, now: datetime) -> None:
+        entries = {
+            k: v
+            for k, v in self._load(source).items()
+            if isinstance(v, dict) and (_parse_time(v.get("fetched_at")) or now) >= now - MAX_STALE
+        }
+        entries[key] = {"fetched_at": now.isoformat(), "data": data}
+        if self.directory is None:
+            self._memory[source] = entries
+            return
+        try:
+            private_dir(self.directory)
+            fd, tmp = tempfile.mkstemp(prefix=f".{source}-", dir=self.directory)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump({"version": 1, "entries": entries}, handle)
+                os.replace(tmp, self.directory / f"{source}.json")
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+        except OSError:
+            return
+
+
+# ----------------------------------------------------------------------------- feed schemas (bad data = unavailable)
+def parse_kev(raw) -> dict:
+    if not isinstance(raw, dict):
+        raise FeedError("the CISA KEV feed is not a JSON object")
+    rows = raw.get("vulnerabilities")
+    if not isinstance(rows, list) or not rows:
+        raise FeedError("the CISA KEV feed has no vulnerabilities list")
+    if raw.get("count") != len(rows):
+        raise FeedError("the CISA KEV feed count does not match its entries (truncated?)")
+    version = raw.get("catalogVersion")
+    if not isinstance(version, str) or not version:
+        raise FeedError("the CISA KEV feed has no catalogVersion")
+    cves = []
+    for row in rows:
+        ident = row.get("cveID") if isinstance(row, dict) else None
+        if not isinstance(ident, str) or not CVE_ID.match(ident):
+            raise FeedError("the CISA KEV feed has an entry without a valid cveID")
+        cves.append(ident)
+    return {"cves": sorted(set(cves)), "catalog_version": version}
+
+
+def _valid_kev(data) -> bool:
+    return isinstance(data, dict) and isinstance(data.get("catalog_version"), str) and isinstance(data.get("cves"), list) and all(isinstance(c, str) for c in data["cves"])
+
+
+def parse_epss(raw, requested: list[str]) -> dict[str, dict]:
+    if not isinstance(raw, dict) or raw.get("status-code") != 200 or not isinstance(raw.get("data"), list):
+        raise FeedError("the FIRST EPSS answer does not match its schema")
+    scores: dict[str, dict] = {}
+    for row in raw["data"]:
+        try:
+            ident, score = str(row["cve"]).upper(), float(row["epss"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise FeedError("the FIRST EPSS answer has an entry without cve/epss") from exc
+        if ident not in requested or not 0.0 <= score <= 1.0:
+            raise FeedError("the FIRST EPSS answer has an unexpected cve or a score outside 0..1")
+        scores[ident] = {"scored": True, "epss": score, "date": str(row.get("date") or "")}
+    return scores
+
+
+def _valid_epss(data) -> bool:
+    if not isinstance(data, dict) or not isinstance(data.get("scored"), bool):
+        return False
+    return not data["scored"] or (isinstance(data.get("epss"), float) and 0.0 <= data["epss"] <= 1.0)
+
+
+def parse_osv(status: int, raw, ident: str) -> dict:
+    if status == 404:
+        return {"found": False}
+    if status != 200 or not isinstance(raw, dict):
+        raise FeedError(f"OSV answered HTTP {status} without a vulnerability record")
+    rid = raw.get("id")
+    aliases = raw.get("aliases", [])
+    if not isinstance(rid, str) or not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+        raise FeedError("the OSV record does not match its schema")
+    if ident.upper() not in {rid.upper(), *(a.upper() for a in aliases)}:
+        raise FeedError("the OSV record is for a different id")
+    affected = raw.get("affected", [])
+    if not isinstance(affected, list):
+        raise FeedError("the OSV record has a bad affected list")
+    packages = []
+    for item in affected:
+        if not isinstance(item, dict):
+            raise FeedError("the OSV record has a bad affected entry")
+        versions = item.get("versions", [])
+        if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
+            raise FeedError("the OSV record has a bad versions list")
+        package = item.get("package")
+        if isinstance(package, dict) and isinstance(package.get("name"), str) and package["name"]:
+            packages.append({"name": package["name"], "versions": versions})
+    return {"found": True, "id": rid, "aliases": [a for a in aliases if a.startswith("GHSA-")][:MAX_ALIASES], "affected": packages}
+
+
+def _valid_osv(data) -> bool:
+    if not isinstance(data, dict) or not isinstance(data.get("found"), bool):
+        return False
+    if not data["found"]:
+        return True
+    return (
+        isinstance(data.get("id"), str)
+        and isinstance(data.get("aliases"), list)
+        and isinstance(data.get("affected"), list)
+        and all(isinstance(p.get("name"), str) and isinstance(p.get("versions"), list) for p in data["affected"])
+    )
+
+
+def _package_key(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", str(name).strip().lower())
+
+
+def _version_key(version: str) -> str:
+    return str(version).strip().lower().removeprefix("v")
+
+
+# ----------------------------------------------------------------------------- the checks
+def offline_env() -> bool:
+    return os.environ.get("LABSEC_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+
+
+class Evidence:
+    """Runs the checks of one false-positive claim. Inject `http`, `cache`, `offline` and `now` in tests."""
+
+    def __init__(self, http=None, cache: FeedCache | None = None, *, offline: bool | None = None, now=None, epss_threshold: float = EPSS_THRESHOLD):
+        self._http = http
+        self.cache = cache if cache is not None else FeedCache(Paths.from_env().evidence_dir)
+        self.offline = offline_env() if offline is None else offline
+        self.now = now or (lambda: datetime.now(timezone.utc))
+        self.epss_threshold = epss_threshold
+
+    @property
+    def http(self):
+        if self._http is None:
+            self._http = RequestsHttp()
+        return self._http
+
+    # -- plumbing
+    def _get(self, url: str, **kwargs) -> Response:
+        try:
+            return self.http.request("GET", url, **kwargs)
+        except HttpError as exc:
+            raise FeedError(str(exc)) from exc
+
+    def _cached(self, source: str, key: str, fetch, validate):
+        """(data, origin, fetched_at): the cache while fresh, else the network, else the last good copy, else unavailable."""
+        now = self.now()
+        entry = self.cache.get(source, key, validate)
+        if entry and now - entry.fetched_at < TTL[source]:
+            return entry.data, "cache", entry.fetched_at
+        try:
+            data = fetch()
+        except FeedError as exc:
+            if entry and now - entry.fetched_at <= MAX_STALE:
+                return entry.data, "stale", entry.fetched_at
+            raise FeedUnavailable(str(exc)) from exc
+        self.cache.put(source, key, data, now)
+        return data, "network", now
+
+    @staticmethod
+    def _stale(origin: str, fetched_at: datetime) -> str:
+        return f" [last good copy from {fetched_at:%Y-%m-%d}: the refresh failed]" if origin == "stale" else ""
+
+    @staticmethod
+    def _offline(name: str, source: str) -> Check:
+        return Check(name, "unavailable", "offline (LABSEC_OFFLINE=1): the public source was not queried", source)
+
+    # -- entry point
+    def check(self, dojo, finding: dict, label: str, evidence_url: str | None) -> list[Check]:
+        ids = finding_ids(finding)
+        cves = [i for i in ids if i.startswith("CVE-")]
+        return [
+            self._kev(cves),
+            self._epss(cves),
+            self._osv(finding, ids, label),
+            self._trufflehog(dojo, finding),
+            self._evidence_url(evidence_url),
+        ]
+
+    # -- CISA KEV
+    def _kev(self, cves: list[str]) -> Check:
+        if self.offline:
+            return self._offline("kev", KEV_PAGE)
+        if not cves:
+            return Check("kev", "not_applicable", "the finding has no CVE id")
+        try:
+            data, origin, fetched = self._cached("kev", "feed", self._fetch_kev, _valid_kev)
+        except FeedUnavailable as exc:
+            return Check("kev", "unavailable", str(exc), KEV_PAGE)
+        known = set(data["cves"])
+        hits = [c for c in cves if c in known]
+        note = self._stale(origin, fetched)
+        if hits:
+            return Check("kev", "needs_human", f"{', '.join(hits)} in the CISA Known Exploited Vulnerabilities catalog (exploited in the wild){note}", KEV_PAGE)
+        return Check("kev", "pass", f"{', '.join(cves)} not in the CISA KEV catalog (version {data['catalog_version']}){note}", KEV_PAGE)
+
+    def _fetch_kev(self) -> dict:
+        response = self._get(KEV_URL)
+        if response.status != 200:
+            raise FeedError(f"CISA KEV answered HTTP {response.status}")
+        return parse_kev(response.payload)
+
+    # -- FIRST EPSS
+    def _epss(self, cves: list[str]) -> Check:
+        source = f"{EPSS_URL}?cve={','.join(cves)}" if cves else EPSS_URL
+        if self.offline:
+            return self._offline("epss", source)
+        if not cves:
+            return Check("epss", "not_applicable", "the finding has no CVE id")
+        now = self.now()
+        scores: dict[str, tuple[dict, str, datetime]] = {}
+        missing = []
+        for cve in cves:
+            entry = self.cache.get("epss", cve, _valid_epss)
+            if entry and now - entry.fetched_at < TTL["epss"]:
+                scores[cve] = (entry.data, "cache", entry.fetched_at)
+            else:
+                missing.append(cve)
+        if missing:
+            try:
+                response = self._get(f"{EPSS_URL}?cve={','.join(missing)}")
+                if response.status != 200:
+                    raise FeedError(f"FIRST EPSS answered HTTP {response.status}")
+                fetched = parse_epss(response.payload, missing)
+            except FeedError as exc:
+                for cve in missing:
+                    old = self.cache.get("epss", cve, _valid_epss)
+                    if old is None or now - old.fetched_at > MAX_STALE:
+                        return Check("epss", "unavailable", str(exc), source)
+                    scores[cve] = (old.data, "stale", old.fetched_at)
+            else:
+                for cve in missing:
+                    data = fetched.get(cve, {"scored": False})
+                    self.cache.put("epss", cve, data, now)
+                    scores[cve] = (data, "network", now)
+        unscored = [c for c in cves if not scores[c][0]["scored"]]
+        stale = next((self._stale(o, t) for _, o, t in scores.values() if o == "stale"), "")
+        if unscored:
+            return Check("epss", "needs_human", f"no EPSS score published for {', '.join(unscored)}{stale}", source)
+        top = max(cves, key=lambda c: scores[c][0]["epss"])
+        score = scores[top][0]["epss"]
+        if score >= self.epss_threshold:
+            return Check("epss", "needs_human", f"{top} has EPSS {score:.4f} (>= {self.epss_threshold}): exploitation is likely enough that a human must decide{stale}", source)
+        return Check("epss", "pass", f"highest EPSS {score:.4f} ({top}) is below {self.epss_threshold}{stale}", source)
+
+    # -- OSV
+    def _osv_record(self, ident: str):
+        def fetch():
+            response = self._get(f"{OSV_URL}{ident}")
+            return parse_osv(response.status, response.payload, ident)
+
+        return self._cached("osv", ident, fetch, _valid_osv)
+
+    def _osv(self, finding: dict, ids: list[str], label: str) -> Check:
+        if self.offline:
+            return self._offline("osv", OSV_PAGE)
+        if label not in NOT_PRESENT_LABELS or not ids:
+            return Check("osv", "not_applicable", "the label does not claim absence, or the finding has no CVE/GHSA id")
+        name, version = finding.get("component_name"), finding.get("component_version")
+        if not name or not version:
+            return Check("osv", "needs_human", "the finding has no component name and version to compare with the advisory", OSV_PAGE + ids[0])
+        want_name, want_version = _package_key(name), _version_key(version)
+        seen: list[str] = []
+        queue = list(ids)
+        found_any, listed, unavailable = False, None, []
+        while queue:
+            ident = queue.pop(0)
+            if ident in seen:
+                continue
+            seen.append(ident)
+            try:
+                record, origin, fetched = self._osv_record(ident)
+            except FeedUnavailable as exc:
+                unavailable.append(f"{ident}: {exc}")
+                continue
+            if not record["found"]:
+                continue
+            found_any = True
+            same = [p for p in record["affected"] if _package_key(p["name"]) == want_name]
+            for package in same:
+                if want_version in {_version_key(v) for v in package["versions"]}:
+                    return Check(
+                        "osv", "rejected",
+                        f"OSV lists {name} {version} as affected by {ident}: the component is present in an affected version{self._stale(origin, fetched)}",
+                        OSV_PAGE + ident,
+                    )
+            if same:
+                listed = listed or (ident, origin, fetched)
+            else:
+                queue += [a for a in record["aliases"] if a not in seen]
+        if unavailable:
+            return Check("osv", "unavailable", "; ".join(unavailable), OSV_PAGE + ids[0])
+        if listed:
+            ident, origin, fetched = listed
+            return Check("osv", "pass", f"OSV does not list {name} {version} as affected by {ident}{self._stale(origin, fetched)}", OSV_PAGE + ident)
+        if found_any:
+            return Check("osv", "needs_human", f"OSV has no entry for the component {name}: the advisory cannot be compared", OSV_PAGE + ids[0])
+        return Check("osv", "needs_human", f"OSV has no record of {', '.join(ids)}: nothing to compare", OSV_PAGE + ids[0])
+
+    # -- TruffleHog (the question goes to DefectDojo, not to the internet)
+    def _trufflehog(self, dojo, finding: dict) -> Check:
+        path = finding.get("file_path")
+        if not path:
+            return Check("trufflehog", "not_applicable", "the finding has no file")
+        line = finding.get("line") or 0
+        try:
+            product = dojo.product_of_finding(finding)
+            rows = dojo.findings(test__engagement__product=product, active="true", duplicate="false", severity="Critical")
+            for row in rows:
+                if "trufflehog" in dojo.test_title(row.get("test")).lower() and row.get("file_path") == path and (row.get("line") or 0) == line:
+                    where = f"{path}:{line}" if line else path
+                    return Check(
+                        "trufflehog", "rejected",
+                        f"finding #{row['id']} (trufflehog) is a verified secret at {where}: a live credential is never a false positive; rotate it",
+                        dojo.finding_url(row["id"]),
+                    )
+        except DojoError as exc:
+            return Check("trufflehog", "unavailable", f"the DefectDojo query failed ({type(exc).__name__})")
+        return Check("trufflehog", "pass", "no verified TruffleHog secret at the same file and line in this product")
+
+    # -- evidence URL
+    def _evidence_url(self, url: str | None) -> Check:
+        if not url:
+            return Check("evidence_url", "not_applicable", "no evidence URL given")
+        if self.offline:
+            return self._offline("evidence_url", url)
+        try:
+            response = self.http.request("HEAD", url, want_json=False, public_only=True)
+            if response.status in (403, 405, 501):
+                response = self.http.request("GET", url, want_json=False, public_only=True)
+        except HttpRefused as exc:
+            return Check("evidence_url", "rejected", f"the evidence URL was refused: {exc}", url)
+        except HttpError as exc:
+            return Check("evidence_url", "unavailable", f"the evidence URL could not be checked: {exc}", url)
+        if response.status < 400:
+            return Check("evidence_url", "pass", f"the evidence URL answers HTTP {response.status}", url)
+        return Check("evidence_url", "rejected", f"the evidence URL answers HTTP {response.status}", url)

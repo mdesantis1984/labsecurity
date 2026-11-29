@@ -63,6 +63,12 @@ class FakeDojo(DojoClient):
         if method == "GET" and path == "/api/v2/tests/":
             rows = [{"id": i, **t} for i, t in self.tests.items() if t["engagement"] == params.get("engagement")]
             return self._page(rows, params)
+        if method == "GET" and path.startswith("/api/v2/engagements/") and path != "/api/v2/engagements/":
+            engagement_id = int(path.strip("/").split("/")[-1])
+            for row in self.engagement_rows:
+                if row["id"] == engagement_id:
+                    return dict(row)
+            raise DojoNotFound("no engagement")
         if method == "GET" and path.startswith("/api/v2/tests/"):
             test_id = int(path.strip("/").split("/")[-1])
             if test_id not in self.tests:

@@ -3,6 +3,7 @@ import re
 
 import pytest
 from fake_dojo import FakeDojo, finding
+from fake_http import clean_evidence
 
 from labsec import report, triage
 from labsec.triage import TAG_CONFIRM, TAG_FP, TAG_TP
@@ -32,7 +33,9 @@ def lab():
             {"id": 10, "product": 1, "name": "main 20261117T100000Z", "branch_tag": "main"},
         ],
     )
-    triage.mark_false_positive(d, 4, REASON)
+    # A High finding is only proposed by the agent: a human approves it (here, the test plays that human).
+    triage.mark_false_positive(d, 4, REASON, justification="rule_misfire", runner=clean_evidence())
+    triage.approve_false_positive(d, 4, "tester")
     return d
 
 

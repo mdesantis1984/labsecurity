@@ -43,12 +43,20 @@ def build_report(dojo: DojoClient, slug: str, run: str = "latest") -> dict:
         triage.view_of(dojo, f) for f in sorted(new_raw, key=triage.sort_key) if f.get("severity") in SEVERITY_BLOCKING
     ]
     to_confirm = [
-        triage.view_of(dojo, f) for f in sorted(open_raw, key=triage.sort_key) if triage.triage_state(f) == "to-confirm"
+        {**triage.view_of(dojo, f), "proposed_fp": triage.TAG_FP_PROPOSED in (f.get("tags") or [])}
+        for f in sorted(open_raw, key=triage.sort_key)
+        if triage.triage_state(f) == "to-confirm"
     ]
     false_positives = []
     for finding in sorted(fp_raw, key=triage.sort_key):
         item = triage.view_of(dojo, finding)
-        item["reason"] = triage.reason_of(dojo, finding["id"]) if triage.TAG_FP in (finding.get("tags") or []) else None
+        if triage.TAG_FP in (finding.get("tags") or []):
+            record = triage.fp_record(dojo, finding["id"], finding)
+        else:  # set in the DefectDojo UI: LabSecurity has no note about it
+            record = {"reason": None, "justification": None, "review_by": None, "legacy": False}
+        item.update(
+            reason=record["reason"], justification=record["justification"], review_by=record["review_by"], legacy=record["legacy"]
+        )
         false_positives.append(item)
     tools = sorted({t.get("title") or "unknown" for t in dojo.tests_of(engagement["id"])})
     return {
@@ -73,6 +81,7 @@ def build_report(dojo: DojoClient, slug: str, run: str = "latest") -> dict:
             "true_positives": sum(1 for f in open_raw if triage.triage_state(f) == "true-positive"),
             "to_confirm": len(to_confirm),
             "false_positives": len(false_positives),
+            "legacy_false_positives": sum(1 for f in false_positives if f["legacy"]),
         },
         "blocking": blocking,
         "new_critical_high": new_high,
@@ -105,6 +114,7 @@ def report_from_summary(summary: dict, blocked: bool | None = None) -> dict:
             "true_positives": None,
             "to_confirm": None,
             "false_positives": None,
+            "legacy_false_positives": None,
         },
         "blocking": blocking_items,
         "new_critical_high": [],
@@ -176,6 +186,8 @@ def _finding_line(item: dict) -> str:
         bits.append(item["tool"])
     if item.get("triage") and item["triage"] != "untriaged":
         bits.append(item["triage"])
+    if item.get("proposed_fp"):
+        bits.append(f"FP proposed: a human runs `labsec approve-fp {item['id']}`")
     link = f" <{item['url']}>" if item.get("url") else ""
     return f"- **{item['severity']}** `{where(item)}` - {explanation(item)} ({', '.join(bits)}){link}"
 
@@ -226,7 +238,13 @@ def render_markdown(report: dict) -> str:
         lines += ["", f"### Marked false positive ({len(fps)}): review them; revert with `labsec unmark-fp <id>`"]
         for item in fps[:MAX_LISTED]:
             reason = item.get("reason") or "no reason recorded (marked outside LabSecurity)"
-            lines.append(f"- DD #{item['id']} **{item['severity']}** `{where(item)}` - {reason}")
+            if item.get("legacy"):
+                extra = " [legacy, no evidence: re-check it]"
+            elif item.get("justification"):
+                extra = f" [{item['justification']}" + (f", review by {item['review_by']}" if item.get("review_by") else "") + "]"
+            else:
+                extra = ""
+            lines.append(f"- DD #{item['id']} **{item['severity']}** `{where(item)}` - {reason}{extra}")
         if len(fps) > MAX_LISTED:
             lines.append(f"- ... and {len(fps) - MAX_LISTED} more")
     untriaged = counts.get("untriaged_new")
@@ -254,7 +272,8 @@ def render_pr_body(report: dict, *, verdict: str | None = None) -> str:
         lines.append(f"- ... and {len(other_items) - MAX_LISTED} more in DefectDojo")
     fp_count = counts.get("false_positives")
     if fp_count:
-        lines.append(f"False positives marked (with verifiable reasons): {fp_count}")
+        legacy = counts.get("legacy_false_positives")
+        lines.append(f"False positives marked (with verifiable reasons): {fp_count}" + (f", {legacy} legacy (no evidence)" if legacy else ""))
     lines.append("")
     lines.append(f"DefectDojo: {run['url']}" if run.get("url") else "DefectDojo: no engagement")
     return "\n".join(lines)

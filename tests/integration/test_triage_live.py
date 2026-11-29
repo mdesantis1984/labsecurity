@@ -18,6 +18,7 @@ import pytest
 import requests
 
 import fixture_repo
+import human_terminal
 from labsec.config import Paths, read_vars
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -104,14 +105,20 @@ def test_triage_cycle_end_to_end(state, project, lab, tmp_path):
     other = next(f for f in untriaged if f["tool"] == "trivy" and f["severity"] in ("High", "Critical"))
 
     # A reason without file:line is refused and nothing changes.
-    bad = labsec("mark-fp", str(fp["id"]), "--reason", "it is fine, trust me")
+    bad = labsec("mark-fp", str(fp["id"]), "--justification", "rule_misfire", "--reason", "it is fine, trust me")
     assert bad.returncode == 1 and "file:line" in bad.stderr
     assert fp["id"] in {f["id"] for f in query(slug, "--blocking")}
 
     # Mark one false positive (with reason), one true positive, one to-confirm.
-    ok = labsec("mark-fp", str(fp["id"]), "--reason", REASON.format(file=fp["file"], line=fp["line"]), "--json")
+    no_label = labsec("mark-fp", str(fp["id"]), "--reason", REASON.format(file=fp["file"], line=fp["line"]))
+    assert no_label.returncode == 1 and "--justification" in no_label.stderr
+    ok = labsec("mark-fp", str(fp["id"]), "--justification", "rule_misfire", "--reason", REASON.format(file=fp["file"], line=fp["line"]), "--json")
     assert ok.returncode == 0, ok.stderr
     assert json.loads(ok.stdout)["schema"] == "labsec.mark/v1"
+    if json.loads(ok.stdout)["outcome"] == "proposed":  # Critical/High: still blocking until a human approves
+        assert fp["id"] in {f["id"] for f in query(slug, "--blocking")}
+        code, output = human_terminal.approve_fp(fp["id"])
+        assert code == 0, output
     assert labsec("mark", str(tp["id"]), "--true-positive", "--note", "reachable from the query string").returncode == 0
     assert labsec("mark", str(other["id"]), "--to-confirm").returncode == 0
 

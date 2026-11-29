@@ -2,6 +2,7 @@ import json
 
 import pytest
 from fake_dojo import FakeDojo, finding
+from fake_http import clean_evidence
 
 from labsec import tasks, triage
 from labsec.project import UsageError
@@ -12,6 +13,11 @@ GOOD_REASON = "Api/Repo.cs:10 - the value is a compile-time constant, never user
 
 def dojo_with(*findings, **kwargs):
     return FakeDojo(findings, **kwargs)
+
+
+def mark_fp(d, finding_id, reason, label="rule_misfire"):
+    """mark-fp as an agent does it, with every public check answering "nothing against it" (no network)."""
+    return triage.mark_false_positive(d, finding_id, reason, justification=label, runner=clean_evidence())
 
 
 # ----------------------------------------------------------------------------- reason validation
@@ -158,8 +164,8 @@ def test_unknown_product_and_severity_are_usage_errors(lab):
 
 # ----------------------------------------------------------------------------- mark false positive
 def test_mark_fp_sets_flags_tag_and_note_with_reason():
-    d = dojo_with(finding(1, verified=True, tags=["other"]))
-    result = triage.mark_false_positive(d, 1, GOOD_REASON)
+    d = dojo_with(finding(1, "Medium", verified=True, tags=["other"]))
+    result = mark_fp(d, 1, GOOD_REASON)
     stored = d.store[1]
     assert stored["false_p"] is True and stored["active"] is False and stored["verified"] is False
     assert stored["tags"] == ["other", TAG_FP]
@@ -175,41 +181,41 @@ def test_mark_fp_without_valid_reason_changes_nothing():
     d = dojo_with(finding(1))
     for reason in (None, "not exploitable", "Api/Repo.cs:10"):
         with pytest.raises(UsageError):
-            triage.mark_false_positive(d, 1, reason)
+            mark_fp(d, 1, reason)
     assert d.writes() == [] and d.store[1]["false_p"] is False and d.store[1]["active"] is True
 
 
 def test_mark_fp_is_idempotent_and_adds_no_second_note():
-    d = dojo_with(finding(1))
-    triage.mark_false_positive(d, 1, GOOD_REASON)
-    again = triage.mark_false_positive(d, 1, GOOD_REASON)
+    d = dojo_with(finding(1, "Medium"))
+    mark_fp(d, 1, GOOD_REASON)
+    again = mark_fp(d, 1, GOOD_REASON)
     assert again["changed"] is False and len(d.notes_store[1]) == 1
 
 
 def test_mark_fp_unknown_finding():
     with pytest.raises(UsageError) as error:
-        triage.mark_false_positive(dojo_with(), 99, GOOD_REASON)
+        mark_fp(dojo_with(), 99, GOOD_REASON)
     assert "does not exist" in str(error.value)
 
 
 def test_mark_fp_never_touches_a_risk_accepted_finding():
     d = dojo_with(finding(1, risk_accepted=True, active=False))
     with pytest.raises(UsageError) as error:
-        triage.mark_false_positive(d, 1, GOOD_REASON)
+        mark_fp(d, 1, GOOD_REASON)
     assert "risk-accepted by a human reviewer" in str(error.value)
     assert d.writes() == []
 
 
 def test_mark_fp_replaces_a_previous_verdict_tag():
-    d = dojo_with(finding(1, tags=[TAG_TP]))
-    triage.mark_false_positive(d, 1, GOOD_REASON)
+    d = dojo_with(finding(1, "Medium", tags=[TAG_TP]))
+    mark_fp(d, 1, GOOD_REASON)
     assert d.store[1]["tags"] == [TAG_FP]
 
 
 # ----------------------------------------------------------------------------- unmark
 def test_unmark_fp_reverts_only_what_labsecurity_marked():
-    d = dojo_with(finding(1))
-    triage.mark_false_positive(d, 1, GOOD_REASON)
+    d = dojo_with(finding(1, "Medium"))
+    mark_fp(d, 1, GOOD_REASON)
     result = triage.unmark_false_positive(d, 1)
     stored = d.store[1]
     assert stored["false_p"] is False and stored["active"] is True and TAG_FP not in stored["tags"]
@@ -232,19 +238,19 @@ def test_unmark_fp_reopens_even_though_defectdojo_flagged_it_mitigated():
 
 
 def test_marking_false_positive_then_unmarking_never_reads_as_mitigated():
-    d = dojo_with(finding(1))
-    triage.mark_false_positive(d, 1, GOOD_REASON)
+    d = dojo_with(finding(1, "Medium"))
+    mark_fp(d, 1, GOOD_REASON)
     assert d.store[1]["is_mitigated"] is True  # what DefectDojo does on deactivation
     triage.unmark_false_positive(d, 1)
     assert tasks.verify_one(d, 1)["state"] == "open"
 
 
 def test_reverted_false_positive_returns_to_the_lists_and_is_classified():
-    d = dojo_with(finding(1))
-    triage.mark_false_positive(d, 1, GOOD_REASON)
+    d = dojo_with(finding(1, "Medium"))
+    mark_fp(d, 1, GOOD_REASON)
     assert triage.list_findings(d, "demo", view="open")["total"] == 0
     triage.unmark_false_positive(d, 1)
-    assert triage.list_findings(d, "demo", view="blocking")["total"] == 1
+    assert triage.list_findings(d, "demo", view="open")["total"] == 1
 
 
 # ----------------------------------------------------------------------------- true positive / to confirm
@@ -283,16 +289,16 @@ def test_to_confirm_findings_stay_listed_but_count_as_classified():
 
 
 def test_render_mark_text_has_reason_and_revert_hint():
-    d = dojo_with(finding(1))
-    text = triage.render_mark_text(triage.mark_false_positive(d, 1, GOOD_REASON))
-    assert "marked FALSE POSITIVE: #1 High Api/Repo.cs:10" in text
+    d = dojo_with(finding(1, "Medium"))
+    text = triage.render_mark_text(mark_fp(d, 1, GOOD_REASON))
+    assert "marked FALSE POSITIVE: #1 Medium Api/Repo.cs:10" in text
     assert GOOD_REASON in text and "labsec unmark-fp 1" in text
-    again = triage.render_mark_text(triage.mark_false_positive(d, 1, GOOD_REASON))
+    again = triage.render_mark_text(mark_fp(d, 1, GOOD_REASON))
     assert again.startswith("no change")
 
 
 def test_reason_of_reads_back_the_stored_reason():
-    d = dojo_with(finding(1))
-    triage.mark_false_positive(d, 1, GOOD_REASON)
+    d = dojo_with(finding(1, "Medium"))
+    mark_fp(d, 1, GOOD_REASON)
     assert triage.reason_of(d, 1) == GOOD_REASON
     assert triage.reason_of(dojo_with(finding(2)), 2) is None

@@ -1,8 +1,8 @@
-"""Subcommands of `labsec`: findings, report, mark-fp, unmark-fp, mark, tasks, verify-closed, gate.
+"""Subcommands of `labsec`: findings, report, mark-fp, approve-fp, reject-fp, unmark-fp, fp-review, mark, tasks, verify-closed, gate.
 
 All of them read and write DefectDojo through its API only (never raw reports), print compact text by default and a
 versioned JSON document with `--json`. Exit codes: 0 ok | 1 usage or unknown object | 2 the answer is "no"
-(blocked, not mitigated) | 3 lab failure.
+(blocked, not mitigated, a false positive rejected by the evidence checks) | 3 lab failure.
 """
 
 from __future__ import annotations
@@ -12,13 +12,13 @@ import json
 import sys
 from pathlib import Path
 
-from labsec import __version__, report, tasks, triage
+from labsec import __version__, evidence, report, tasks, triage
 from labsec.config import Paths
 from labsec.dojo import DojoError
 from labsec.project import LabNotReady, UsageError, connect, resolve_project
 from labsec.redact import redact
 
-SUBCOMMANDS = ("findings", "report", "mark-fp", "unmark-fp", "mark", "tasks", "verify-closed", "gate")
+SUBCOMMANDS = ("findings", "report", "mark-fp", "approve-fp", "reject-fp", "unmark-fp", "fp-review", "mark", "tasks", "verify-closed", "gate")
 ERROR_SCHEMA = "labsec.error/v1"
 
 EXAMPLES = """\
@@ -27,7 +27,9 @@ examples:
   labsec findings my-app --new --untriaged          new findings that still need a verdict
   labsec report my-app                              markdown report for the conversation; also saved under the data root
   labsec report my-app --pr-body                    counts and links for a PR description
-  labsec mark-fp 123 --reason "Api/Repo.cs:42 - the value is a compile-time constant"
+  labsec mark-fp 123 --justification rule_misfire --reason "Api/Repo.cs:42 - the value is a compile-time constant"
+  labsec approve-fp 123                             a HUMAN, in a terminal: turns a proposed false positive into one
+  labsec fp-review my-app                           false positives past their review date and legacy marks
   labsec mark 124 --true-positive                   confirmed against the real code
   labsec tasks my-app --out my-app/odd/tasks/security-findings.md
   labsec verify-closed my-app 124 125               after a re-run: which ones are mitigated?
@@ -75,9 +77,25 @@ def build_parser() -> argparse.ArgumentParser:
                         "(never inside the scanned repository or LabSecurity's repository)")
     p.add_argument("--no-save", action="store_true", help="print only; write no report files")
 
-    p = add("mark-fp", "mark a finding as false positive; needs a file:line reason", project=False)
+    p = add("mark-fp", "claim a false positive: checked against public data, then accepted, proposed or rejected", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
+    p.add_argument("--justification", metavar="LABEL",
+                   help="why it is a false positive, one of: " + ", ".join(evidence.JUSTIFICATIONS)
+                   + f" (OpenVEX: {evidence.OPENVEX_URL})")
     p.add_argument("--reason", required=True, help='"<file:line> - why it is not exploitable"')
+    p.add_argument("--evidence-url", metavar="URL",
+                   help="https document backing the claim; required for "
+                        + " and ".join(sorted(evidence.EVIDENCE_REQUIRED)))
+
+    p = add("approve-fp", "HUMAN ONLY: approve a proposed false positive (needs an interactive terminal)", project=False)
+    p.add_argument("id", type=int, help="DefectDojo finding id")
+
+    p = add("reject-fp", "withdraw a proposed false positive; the finding stays open and to confirm", project=False)
+    p.add_argument("id", type=int, help="DefectDojo finding id")
+    p.add_argument("--note", required=True, help="why the proposal is withdrawn")
+
+    p = add("fp-review", "false positives past their review date and legacy marks with no evidence (labsec.fp-review/v1)", project=False)
+    p.add_argument("project", nargs="?", help="project directory or product slug (default: every product)")
 
     p = add("unmark-fp", "revert a false-positive mark made by LabSecurity", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
@@ -102,6 +120,30 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("gate", "pre-PR gate: lab up, one full lap, PASS or BLOCKED (labsec.gate/v1)")
     p.add_argument("--branch", help="branch label and Gitleaks history (default: current branch)")
     return parser
+
+
+def make_evidence() -> evidence.Evidence:
+    return evidence.Evidence()
+
+
+def _interactive() -> bool:
+    """True only when a person is at a terminal: stdin and stdout are both TTYs."""
+    return bool(sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def _approve(dojo, args, as_json: bool) -> int:
+    """`approve-fp` is human-only: it needs a terminal and the finding id typed back. There is no bypass."""
+    if not _interactive():
+        raise UsageError("approve-fp needs an interactive terminal (stdin and stdout): a person must run it, an agent cannot")
+    proposal = triage.proposal(dojo, args.id)
+    summary = triage.render_proposal_text(proposal)
+    print(summary, file=sys.stderr if as_json else sys.stdout)
+    typed = input(f"Type the finding id ({args.id}) to approve this false positive: ")
+    if typed.strip() != str(args.id):
+        raise UsageError(f"the id typed did not match {args.id}: nothing was approved")
+    result = triage.approve_false_positive(dojo, args.id)
+    print(json.dumps(result, indent=2, ensure_ascii=False) if as_json else triage.render_mark_text(result))
+    return 0
 
 
 def _error(message: str, as_json: bool, code: int) -> int:
@@ -184,9 +226,26 @@ def _run(args, as_json: bool) -> int:
         else:
             print(report.render_pr_body(data) if args.pr_body else report.render_markdown(data))
         return 0
-    if command in ("mark-fp", "unmark-fp", "mark"):
+    if command == "approve-fp":
+        return _approve(dojo, args, as_json)
+    if command == "fp-review":
+        slug = resolve_project(args.project).slug if args.project else None
+        data = triage.fp_review(dojo, slug)
+        print(json.dumps(data, indent=2, ensure_ascii=False) if as_json else triage.render_fp_review_text(data))
+        return 0
+    if command in ("mark-fp", "unmark-fp", "mark", "reject-fp"):
         if command == "mark-fp":
-            result = triage.mark_false_positive(dojo, args.id, args.reason)
+            result = triage.mark_false_positive(
+                dojo, args.id, args.reason, justification=args.justification, evidence_url=args.evidence_url, runner=make_evidence()
+            )
+            if result["outcome"] == "rejected":
+                if as_json:
+                    _print_json(result)
+                else:
+                    print(f"labsec: {redact(triage.render_rejected_text(result))}", file=sys.stderr)
+                return 2
+        elif command == "reject-fp":
+            result = triage.reject_false_positive(dojo, args.id, args.note)
         elif command == "unmark-fp":
             result = triage.unmark_false_positive(dojo, args.id)
         elif args.true_positive:
