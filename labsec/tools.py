@@ -453,10 +453,20 @@ def git_metadata_mounts(project: Path) -> list[tuple[str, str, str]]:
     gitdir = Path(line.split(":", 1)[1].strip())
     if not gitdir.is_absolute():
         gitdir = Path(project) / gitdir
+    # The scanned repository writes its own .git file, so only a layout `git worktree add` makes is accepted:
+    # <common>/worktrees/<name> with a real repository at <common> and a back-pointer to this project's .git.
     try:
-        common = gitdir / (gitdir / "commondir").read_text().strip()
-        common = common.resolve(strict=True)
+        gitdir = gitdir.resolve(strict=True)
+        common = (gitdir / (gitdir / "commondir").read_text().strip()).resolve(strict=True)
+        back = Path((gitdir / "gitdir").read_text().strip()).resolve()
     except (OSError, ValueError):
+        return []
+    if (
+        gitdir.parent != common / "worktrees"
+        or not (common / "HEAD").is_file()
+        or not (common / "objects").is_dir()
+        or back != pointer.resolve()
+    ):
         return []
     return [(str(common), str(common), "ro")]
 

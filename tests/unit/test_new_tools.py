@@ -682,10 +682,31 @@ def make_worktree(tmp_path):
     gitdir = common / "worktrees" / "feature"
     gitdir.mkdir(parents=True)
     (gitdir / "commondir").write_text("../..\n")
+    (common / "HEAD").write_text("ref: refs/heads/main\n")
+    (common / "objects").mkdir()
     project = tmp_path / "proj"
+    (gitdir / "gitdir").write_text(f"{project / '.git'}\n")
     (project / ".git").rmdir()
     (project / ".git").write_text(f"gitdir: {gitdir}\n")
     return common.resolve()
+
+
+def test_a_git_file_pointing_outside_a_real_worktree_layout_mounts_nothing(tmp_path):
+    """The scanned repository controls its own .git file: it must not get any host directory mounted into a container."""
+    ctx = make_ctx(tmp_path)
+    home = tmp_path / "home"
+    (home / "secrets").mkdir(parents=True)
+    (home / "secrets" / "commondir").write_text("..\n")
+    (ctx.project / ".git").rmdir()
+    (ctx.project / ".git").write_text(f"gitdir: {home / 'secrets'}\n")
+    assert tools.git_metadata_mounts(ctx.project) == []
+
+
+def test_a_worktree_entry_that_does_not_point_back_at_the_project_mounts_nothing(tmp_path):
+    ctx = make_ctx(tmp_path)
+    common = make_worktree(tmp_path)
+    (common / "worktrees" / "feature" / "gitdir").write_text(f"{tmp_path / 'elsewhere' / '.git'}\n")
+    assert tools.git_metadata_mounts(ctx.project) == []
 
 
 def test_a_normal_repository_needs_no_extra_git_mount(tmp_path):
