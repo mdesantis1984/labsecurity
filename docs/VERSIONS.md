@@ -11,7 +11,7 @@ notes of each change are listed under "Release notes read" below.
 | SonarQube Community Build | `sonarqube` | `26.11.0.134175-community` | `sha256:7b229671…4ea1ba` **(re-pinned: the same tag was re-pushed on 2026-11-20; previous digest `65541acc…6996fa`)** | 2026-11-12 | https://hub.docker.com/_/sonarqube |
 | PostgreSQL (SonarQube and DefectDojo, separate containers) | `postgres` | `18.7-alpine` **(new)** | `sha256:0115267a…247e71` | 2026-11-12 | https://www.postgresql.org/docs/release/18.7/ |
 | DefectDojo django (uwsgi, celery, initializer) | `defectdojo/defectdojo-django` | `3.5.300` **(new)** | `sha256:42b6b4aa…eed9a` | 2026-11-24 | https://github.com/DefectDojo/django-DefectDojo/releases/tag/3.5.300 |
-| DefectDojo nginx | `defectdojo/defectdojo-nginx` | `3.5.300` **(new)** | `sha256:7dfd4664…c1e86a` | 2026-11-24 | same release |
+| DefectDojo nginx | `defectdojo/defectdojo-nginx` | `3.5.300` **(new)** | `sha256:7dfd4664…91e86a` | 2026-11-24 | same release |
 | Valkey (DefectDojo broker/cache) | `valkey/valkey` | `9.2.1-alpine` **(new)** | `sha256:3ad5a213…3d2742` | 2026-11-25 | https://github.com/valkey-io/valkey/releases/tag/9.2.1 (newer than the DefectDojo upstream compose, which does not pin a Valkey version) |
 | sonar-scanner CLI | `sonarsource/sonar-scanner-cli` | `12.5.0.4351_8.5.0` **(new)** | `sha256:8bb84373…e03c84` | 2026-11-23 | https://github.com/SonarSource/sonar-scanner-cli-docker/releases/tag/12.5.0.4351_8.5.0 |
 | SonarScanner for .NET | NuGet `dotnet-sonarscanner` | `12.1.0` | NuGet signed package | - | https://www.nuget.org/packages/dotnet-sonarscanner |
@@ -96,8 +96,8 @@ Silicon needs Rosetta enabled ("Use Rosetta for x86_64/amd64 emulation") for the
     **not verified** (the check was not completed). **OSV-Scanner** publishes SLSA provenance (`multiple.intoto.jsonl`): **not
     verified**. **zizmor** and **Hadolint** publish no signature (Hadolint only a `checksums.sha256`).
   - **Network use.** TruffleHog (verification sends a candidate credential to its provider) and OSV-Scanner (sends package names
-    and versions to `api.osv.dev`) keep the default Docker network; `LABSEC_OFFLINE=1` skips both. zizmor, Hadolint and Syft
-    run with `network_mode: none`; zizmor audits offline and never receives a GitHub token.
+    and versions to `api.osv.dev`) keep the default Docker network; `LABSEC_OFFLINE=1` skips both (it does not cover Trivy, which downloads its
+    vulnerability database at runtime). zizmor, Hadolint and Syft run with `network_mode: none`; zizmor audits offline and never receives a GitHub token.
   - **Licenses.** TruffleHog AGPL-3.0, Hadolint GPL-3.0, OSV-Scanner Apache-2.0, zizmor MIT, Syft Apache-2.0 (GitHub license
     API). See `THIRD_PARTY_NOTICES.md`.
 - **Locally built images** (`docker compose --profile tools build`): `labsecurity/opengrep:2.1.0-r1`, `labsecurity/dotnet-analyzers:10.0.404-r3`

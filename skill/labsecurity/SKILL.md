@@ -54,7 +54,9 @@ The first start downloads images and takes a few minutes. DefectDojo is at `http
    findings by DefectDojo id + `file:line`.
 7. Never read raw reports (`<data root>/runs/**`) and never print or open the config folder: DefectDojo, through
    `labsec`, is the only source of truth.
-8. Never stop, recreate, prune or reconfigure the lab's containers. If the lab is down, follow "Lab down".
+8. Never stop, recreate, prune or reconfigure the lab's containers. If the lab is down, follow "Lab down". The only
+   exception: the user asks you to upgrade the install, and then only the commands written in `docs/UPGRADING.md`. Stop
+   and ask the user before any `docker compose stop` (the guide uses it only in the rollback and for a catalog REINDEX).
 9. Never scan a target you are not allowed to test. ZAP only runs against loopback URLs declared in `.appsec.yml`
    (`127.0.0.1`, `localhost`, `::1`); `.appsec.yml` is added to a repository only with the user's approval.
 
@@ -96,7 +98,7 @@ A `--category` run is **partial**: its exit 0 is not a pass (`partial: true`, `c
 not run). Say "PARTIAL, not a pass" in your report. Only `labsec gate` answers PASS. Unknown category: exit 1, nothing runs.
 
 A tool with nothing to look at is `skipped` with a reason (not a failure). TruffleHog and OSV-Scanner need the network;
-`LABSEC_OFFLINE=1` skips them and makes every false-positive claim only a proposal: use it only if the user asks. TruffleHog
+`LABSEC_OFFLINE=1` skips them (it does **not** cover Trivy, which downloads its database) and makes every false-positive claim only a proposal: use it only if the user asks. TruffleHog
 verification means trying the found credential against its provider, which is why it needs the network.
 `scan --doctor` checks the lab (exit 0 healthy, 3 failing checks).
 

@@ -74,7 +74,7 @@ Counts are rule ids found in the pinned artifact (rules, not files). "DD" is Def
 | TruffleHog | `3.100.1` | AGPL-3.0 (run only as the unmodified upstream image) | any text | upstream detectors; only results the provider **verified** (`--results=verified`) | DD |
 | OSV-Scanner | `v2.7.1` | Apache-2.0 | lockfiles and manifests | OSV database (network) | DD |
 | zizmor | `1.33.1` | MIT | GitHub Actions workflows | upstream audits, offline | DD |
-| Hadolint | `v2.15.1` | GPL-3.0 (run only as the unmodified upstream image) | Dockerfiles | upstream rules | DD |
+| Hadolint | `v2.15.1` | GPL-3.0 (run only as the unmodified upstream image) | Dockerfiles | upstream rules; only 4 security rules keep a blocking level (see "Hadolint: which rules block") | DD |
 | Syft | `v1.57.2` | Apache-2.0 | any project | no rules: writes a CycloneDX SBOM | none |
 | ZAP stable | `2.17.1` | Apache-2.0 | web targets on loopback | release rules bundled in the image | DD |
 | ZAP `pscanrulesBeta` | `v50` (SHA-256 in `docker/zap/Dockerfile`) | Apache-2.0 (the `zap-extensions` repository license) | web targets | passive scan: 62 rules before, 68 after (baseline run on a throw-away target) | DD |
@@ -88,6 +88,42 @@ passes `-z -silent` (`labsec/tools.py`, `zap_command`) and only the add-ons bake
 Rule totals of the Opengrep image: **843 before, 1347 after** (843 community + 425 GitLab + 79 Trail of Bits). One rule
 failed to parse with Opengrep 2.0.0 and is still removed at build time (the `EXCLUDED` file of the 2.1.0 image lists it):
 `csharp/x-gitlab-sast-rules/mit/crypto/rule-CertificateValidationDisabled.yml`.
+
+### Hadolint: which rules block
+
+DefectDojo 3.5.300 maps Hadolint's `level` as `error` -> Critical, `warning` -> High and any other level -> Info
+(`dojo/tools/hadolint/parser.py:39-50`, image digest in `compose.yaml`). Left alone, almost every Hadolint rule would be a
+blocking Critical or High finding, including pure style rules (for example "pin versions in `apk add`"). Owner decision:
+**only security rules block**. Before the import, `labsec/reports.py` (`normalize_hadolint`) rewrites the `level` of every
+finding whose rule is **not** in the table below to `info`. No level maps to Medium, so `info` (-> Info, never blocking)
+is the highest level below High. The original level stays in the finding text:
+`... (hadolint level: warning, reported as Info: style rule, not a Dockerfile security rule)`. The security rules keep the
+level Hadolint gave them. `config/hadolint.yaml` still has every rule on (`failure-threshold: info`, nothing ignored).
+
+| Rule | Why it keeps its level | Sources |
+| --- | --- | --- |
+| DL3002 | Last `USER` should not be root: "switching to the root `USER` opens up certain security risks if an attacker gets access to the container". OWASP lists "Ensure a USER directive is specified" among the issues a Dockerfile security linter checks | [Hadolint DL3002](https://github.com/hadolint/hadolint/wiki/DL3002), [OWASP Docker Security Cheat Sheet, Rule #9](https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html) |
+| DL3020 | Use `COPY` instead of `ADD`. OWASP, Rule #9: "adding a security linter as a step in the build pipeline can go a long way ... Some issues that are commonly checked are: ... Avoid the use of ADD in favor of COPY". Docker explains the difference: "ADD supports features for fetching files from remote HTTPS and Git URLs, and extracting tar files automatically" | [Hadolint DL3020](https://github.com/hadolint/hadolint/wiki/DL3020), [OWASP Rule #9](https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html), [Docker: ADD or COPY](https://docs.docker.com/build/building/best-practices/) |
+| DL3026 | Use only an allowed registry in `FROM`: "you have to trust that ... an image is safe ... and that it will never be retagged maliciously". It only fires if trusted registries are configured, and `config/hadolint.yaml` configures none | [Hadolint DL3026](https://github.com/hadolint/hadolint/wiki/DL3026) |
+| DL3064 | Sensitive data in `ARG` or `ENV` "may be persisted in the container image unintentionally" | [Hadolint DL3064](https://github.com/hadolint/hadolint/wiki/DL3064) |
+
+**`DL3004` (`sudo`) is not on the list.** Docker's best practices say "Avoid installing or using sudo as it has unpredictable
+TTY and signal-forwarding behavior that can cause problems" and recommend `gosu` for dropping privileges
+([Docker: USER](https://docs.docker.com/build/building/best-practices/)). That is a reliability reason, not a security
+claim, and neither the OWASP cheat sheet nor the Hadolint page says `sudo` is a risk, so it is reported as Info like the
+other style rules. Both sources were opened on 2026-11-29. OWASP's Rule #9 also names pinning the base image and OS package versions, and "curl bashing";
+Hadolint has no rule for the last, and the pinning rules (for example `DL3006`, `DL3007`, `DL3018`) stay style by the
+owner's decision, so they appear as Info with their original level in the text.
+
+The rule list is the one in the [Hadolint README](https://github.com/hadolint/hadolint#rules), read on 2026-11-29. The
+allowlist is the constant `HADOLINT_SECURITY_RULES`, and
+`tests/unit/test_new_tools.py::test_the_hadolint_security_allowlist_is_exactly_the_documented_one` fails if this table and
+the code disagree. Trivy's own Dockerfile checks are a separate tool with their own severities and are not changed.
+
+Style findings are still **reported and turned into tasks**: the report counts them in the Info row, `labsec findings` lists
+them, and `labsec tasks` writes a task for any finding tagged as a true positive whatever its severity (no severity filter
+exists in `labsec/tasks.py` or `labsec/report.py`; `test_a_lowered_hadolint_finding_is_reported_and_becomes_a_task_but_never_blocks`
+pins it). Like Medium findings, Info ones are not listed one by one in `labsec report`, only counted.
 
 ### How a pack reaches a scan
 

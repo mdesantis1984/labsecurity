@@ -12,7 +12,14 @@ Laboratorio de seguridad de aplicaciones autoalojado y gratuito: una sola orden 
 
 ## Un laboratorio local, no otro servicio en la nube
 
-LabSecurity reúne analizadores abiertos, una base central de hallazgos y las reglas de triaje en un único `docker compose`. Los proyectos se analizan en tu máquina; no se envía nada a terceros y el repositorio analizado nunca se modifica.
+LabSecurity reúne analizadores abiertos, una base central de hallazgos y las reglas de triaje en un único `docker compose`. Los proyectos se analizan en tu máquina y el repositorio analizado nunca se modifica. Con la configuración por defecto, **durante una vuelta y al marcar un falso positivo salen de tu máquina estos datos**:
+
+- **TruffleHog** envía cada credencial candidata sólo al proveedor que la emitió, para probar si sigue activa.
+- **OSV-Scanner** envía nombres y versiones de paquetes a `api.osv.dev`.
+- **Trivy** descarga su base de datos de vulnerabilidades en cada ejecución.
+- **`labsec mark-fp`** envía sólo identificadores públicos CVE/GHSA a CISA KEV, FIRST EPSS y OSV, más la URL de evidencia que escribas; nunca código, rutas ni nombres de proyecto.
+
+`LABSEC_OFFLINE=1` apaga el tráfico de TruffleHog, de OSV-Scanner y de las comprobaciones de `mark-fp` (entonces toda afirmación queda sólo propuesta). **No cubre Trivy**: sigue descargando su base de datos. Opengrep, ESLint, Gitleaks, zizmor, Hadolint y Syft no tienen red.
 
 | Lo que aporta | Por qué importa |
 | --- | --- |
@@ -53,7 +60,7 @@ al estilo OpenVEX y un motivo `archivo:línea`, y contrasta la afirmación con d
 propio DefectDojo). El resultado es *aceptado* (Medium, Low e Info con comprobaciones limpias), *propuesto* (todo Critical
 y High, o cualquier comprobación que no pueda responder) o *rechazado* (una comprobación contradice la afirmación). Una
 propuesta sigue bloqueando hasta que una persona ejecuta `labsec approve-fp <id>` en una terminal; un agente no puede.
-Sólo salen de la máquina identificadores públicos. Detalles en [docs/TRIAGE.md](docs/TRIAGE.md); las fuentes del diseño
+De `mark-fp` sólo salen identificadores públicos (ver la lista de lo que sale de la máquina, arriba). Detalles en [docs/TRIAGE.md](docs/TRIAGE.md); las fuentes del diseño
 están citadas en [docs/research/expert-sources.md](docs/research/expert-sources.md).
 
 ## Probarlo en minutos
@@ -130,11 +137,14 @@ tu agente:
 
 ```text
 Actualiza mi instalación existente de LabSecurity a la última versión sin perder nada. Encuentra el clon (pregúntame si
-no puedes) y sigue paso a paso docs/UPGRADING.md de ese clon. Primero comprueba el espacio libre en disco, anota el commit
-actual y la cantidad de hallazgos abiertos y bloqueantes de cada proyecto, ejecuta scripts/backup.sh y confirma que
-existe una carpeta de copia nueva. Sólo entonces ejecuta git pull, `docker compose --profile tools pull --ignore-buildable`,
+no puedes). Antes de ejecutar git pull, lee la guía de la versión nueva con `git fetch origin && git show
+origin/main:docs/UPGRADING.md` (o en https://github.com/mdesantis1984/labsecurity/blob/main/docs/UPGRADING.md) y sigue
+esa guía paso a paso, no la copia vieja del clon. Primero comprueba el espacio libre en disco, anota el commit actual,
+lista todos los productos de DefectDojo y anota para cada uno la cantidad de hallazgos abiertos, bloqueantes y nuevos sin
+clasificar, usando sólo los comandos que ya tiene la instalación actual (o la interfaz de DefectDojo). Ejecuta
+scripts/backup.sh y confirma que imprimió la línea `ok: <carpeta>` y que esa carpeta existe. Sólo entonces ejecuta git pull, `docker compose --profile tools pull --ignore-buildable`,
 `docker compose --profile tools build`, `docker compose up -d --wait`, los comandos REINDEX de PostgreSQL de esa guía y
-`bin/scan --doctor`. Después compara los conteos con los que anotaste. Actualiza tu copia de la skill y las instrucciones
+`bin/scan --doctor`. Después ejecuta `labsec fp-review` y compara los conteos con los que anotaste. Actualiza tu copia de la skill y las instrucciones
 de la compuerta desde docs/AGENT-INTEGRATION.md. No muestres credenciales, no toques la carpeta de configuración ni .env,
 y nunca detengas el laboratorio, borres volúmenes, descartes cambios locales ni hagas push. Si un paso falla o la copia
 de seguridad se omitió, detente y avísame. Informa el resultado del doctor, los conteos antes y después, y cualquier
@@ -149,7 +159,7 @@ diferencia.
 | macOS (Docker Desktop, OrbStack, Colima) | Diseñado y documentado; todavía no se ha ejecutado. Las imágenes son arm64 nativas salvo el cliente del escáner de Sonar (amd64 emulado). |
 | Windows con WSL2 | Diseñado y documentado; todavía no se ha ejecutado. No existe código nativo de Windows. |
 | Análisis estático | Opengrep (1347 reglas comunitarias y 33 propias), ESLint y analizadores .NET, con SonarQube para calidad. |
-| Secretos, dependencias y configuración | Gitleaks y TruffleHog (secretos verificados), Trivy y OSV-Scanner, zizmor y Hadolint, y un SBOM de Syft. TruffleHog y OSV-Scanner necesitan red; `LABSEC_OFFLINE=1` las omite. |
+| Secretos, dependencias y configuración | Gitleaks y TruffleHog (secretos verificados), Trivy y OSV-Scanner, zizmor y Hadolint, y un SBOM de Syft. TruffleHog, OSV-Scanner y Trivy usan la red; `LABSEC_OFFLINE=1` omite las dos primeras y no cubre Trivy. |
 | ZAP (DAST) | Sólo contra una URL de bucle local declarada en `.appsec.yml`; los análisis autenticados no están implementados. |
 | SonarQube Community | Sólo analiza la rama principal y no incluye análisis de taint; Opengrep aporta taint propio como compensación. |
 | Imágenes publicadas | Ninguna: todo se construye en tu máquina, porque la imagen de Opengrep incluye paquetes de reglas con licencias restrictivas. |
@@ -195,7 +205,7 @@ flowchart LR
 | `compose.yaml` | Laboratorio completo: SonarQube, DefectDojo, sus bases de datos y los escáneres por perfil. |
 | `docker/` | Recetas de las imágenes de Opengrep, ESLint, analizadores .NET y ZAP. |
 | `rules/` | Reglas propias de Opengrep: bloqueantes y opcionales (`rules/optin/`). |
-| `config/` | Reglas propias de Gitleaks. |
+| `config/` | Reglas propias de Gitleaks, `hadolint.yaml` (configuración de Hadolint) y `osv-scanner.toml` (configuración de OSV-Scanner). |
 | `skill/labsecurity/` | Skill portable para agentes. |
 | `scripts/` | Inicialización, copias de seguridad y validación de políticas de PR. |
 | `systemd/` | Temporizador opcional de copias de seguridad. |

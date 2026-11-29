@@ -38,8 +38,13 @@ summary, a tool that did not run or a skipped required tool all give 3.
 
 Online, `trufflehog` and `syft` are also required, plus `osv-scanner` when the project has a lockfile or manifest, `hadolint`
 when it has a Dockerfile and `zizmor` when it has GitHub workflows. With `LABSEC_OFFLINE=1`, TruffleHog and OSV-Scanner are
-`skipped` and not required, so an offline gate can pass without them: say so in the PR when you run it that way. A tool with
+`skipped` and not required, so an offline gate can pass without them: say so in the PR when you run it that way. Offline does
+not cover Trivy, which still downloads its vulnerability database. A tool with
 nothing to look at (for example no workflows) is `skipped` with a reason and never fails the gate.
+
+Hadolint blocks only for its Dockerfile **security** rules (`DL3002`, `DL3020`, `DL3026`, `DL3064`; see
+[RULES.md](RULES.md#hadolint-which-rules-block)). Its style rules are imported as Info with the original level in the
+text, so they never block the gate; they are still listed in `labsec findings`.
 
 ## Output
 

@@ -12,7 +12,14 @@ A free, self-hosted application security lab: one command scans any repository w
 
 ## A local lab, not another cloud service
 
-LabSecurity brings open analyzers, a central findings database, and triage rules together in a single `docker compose`. Projects are scanned on your machine; nothing is sent to third parties and the scanned repository is never modified.
+LabSecurity brings open analyzers, a central findings database, and triage rules together in a single `docker compose`. Projects are scanned on your machine and the scanned repository is never modified. With the default configuration, **during a lap and when you mark a false positive, this data leaves your machine**:
+
+- **TruffleHog** sends each candidate credential only to the provider that issued it, to test whether it is still live.
+- **OSV-Scanner** sends package names and versions to `api.osv.dev`.
+- **Trivy** downloads its vulnerability database on every run.
+- **`labsec mark-fp`** sends only public CVE/GHSA ids to CISA KEV, FIRST EPSS and OSV, plus the evidence URL you type; never code, paths or project names.
+
+`LABSEC_OFFLINE=1` turns off the traffic of TruffleHog, OSV-Scanner and the `mark-fp` checks (every claim is then only proposed). It does **not** cover Trivy: it still downloads its database. Opengrep, ESLint, Gitleaks, zizmor, Hadolint and Syft have no network.
 
 | What it provides | Why it matters |
 | --- | --- |
@@ -52,7 +59,7 @@ Marking a false positive is a claim, not a verdict. `labsec mark-fp` needs one o
 and a `file:line` reason, then checks the claim against public data (CISA KEV, FIRST EPSS, OSV, and DefectDojo itself). The
 result is *accepted* (Medium, Low and Info with clean checks), *proposed* (every Critical and High, or any check that
 cannot answer) or *rejected* (a check contradicts the claim). A proposal keeps blocking until a person runs
-`labsec approve-fp <id>` in a terminal; an agent cannot. Only public identifiers leave the machine. Details in
+`labsec approve-fp <id>` in a terminal; an agent cannot. From `mark-fp` only public identifiers leave the machine (see the list of what leaves it, above). Details in
 [docs/TRIAGE.md](docs/TRIAGE.md); the sources behind the design are quoted in
 [docs/research/expert-sources.md](docs/research/expert-sources.md).
 
@@ -128,11 +135,14 @@ categories and evidence checks. It starts with a backup. Or paste this prompt in
 
 ```text
 Upgrade my existing LabSecurity install to the latest release without losing anything. Find the clone (ask me if you
-cannot), then follow docs/UPGRADING.md of that clone step by step. First check free disk, write down the current commit
-and the open and blocking finding counts of every project, run scripts/backup.sh and confirm that a new backup folder
-exists. Only then run git pull, `docker compose --profile tools pull --ignore-buildable`,
+cannot). Before running git pull, read the guide of the new release with `git fetch origin && git show
+origin/main:docs/UPGRADING.md` (or at https://github.com/mdesantis1984/labsecurity/blob/main/docs/UPGRADING.md) and follow
+that guide step by step, not the old copy in the clone. First check free disk, write down the current commit, list every
+DefectDojo product and write down, for each one, the open, blocking and new untriaged finding counts, using only the
+commands your current install already has (or the DefectDojo UI). Run scripts/backup.sh and confirm that it printed the
+`ok: <folder>` line and that the folder exists. Only then run git pull, `docker compose --profile tools pull --ignore-buildable`,
 `docker compose --profile tools build`, `docker compose up -d --wait`, the PostgreSQL REINDEX commands from that guide
-and `bin/scan --doctor`. Afterwards compare the counts with the ones you wrote down. Update your copy of the skill and
+and `bin/scan --doctor`. Afterwards run `labsec fp-review` and compare the counts with the ones you wrote down. Update your copy of the skill and
 the gate instructions from docs/AGENT-INTEGRATION.md. Do not print credentials, do not touch the config folder or .env,
 and never stop the lab, delete volumes, discard local changes or push. If a step fails or the backup was skipped, stop
 and tell me. Report the doctor result, the before and after counts, and any difference.
@@ -146,7 +156,7 @@ and tell me. Report the doctor result, the before and after counts, and any diff
 | macOS (Docker Desktop, OrbStack, Colima) | Designed and documented; not run yet. Images are native arm64 except the Sonar scanner client (amd64, emulated). |
 | Windows with WSL2 | Designed and documented; not run yet. There is no native Windows code. |
 | Static analysis | Opengrep (1347 community rules and 33 own), ESLint, and .NET analyzers, with SonarQube for quality. |
-| Secrets, dependencies, and configuration | Gitleaks and TruffleHog (verified secrets), Trivy and OSV-Scanner, zizmor and Hadolint, and a Syft SBOM. TruffleHog and OSV-Scanner need the network; `LABSEC_OFFLINE=1` skips them. |
+| Secrets, dependencies, and configuration | Gitleaks and TruffleHog (verified secrets), Trivy and OSV-Scanner, zizmor and Hadolint, and a Syft SBOM. TruffleHog, OSV-Scanner and Trivy use the network; `LABSEC_OFFLINE=1` skips the first two and does not cover Trivy. |
 | ZAP (DAST) | Only against a loopback URL declared in `.appsec.yml`; authenticated scans are not implemented. |
 | SonarQube Community | Analyzes the main branch only and has no taint analysis; Opengrep provides its own taint rules to compensate. |
 | Published images | None: everything is built on your machine, because the Opengrep image includes rule packs with restrictive licenses. |
@@ -192,7 +202,7 @@ flowchart LR
 | `compose.yaml` | The whole lab: SonarQube, DefectDojo, their databases, and the scanners by profile. |
 | `docker/` | Build recipes for the Opengrep, ESLint, .NET analyzers, and ZAP images. |
 | `rules/` | Own Opengrep rules: gated and opt-in (`rules/optin/`). |
-| `config/` | Own Gitleaks rules. |
+| `config/` | Own Gitleaks rules, `hadolint.yaml` (Hadolint configuration) and `osv-scanner.toml` (OSV-Scanner configuration). |
 | `skill/labsecurity/` | Portable agent skill. |
 | `scripts/` | Initialization, backups, and pull request policy validation. |
 | `systemd/` | Optional backup timer. |

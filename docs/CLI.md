@@ -18,7 +18,7 @@ bin/labsec findings <project> [--new|--open|--blocking] [--severity critical,hig
 bin/labsec report <project> [--run latest] [--pr-body] [--out DIR] [--no-save] [--json]  labsec.report/v1
 bin/labsec mark-fp <dd-id> --justification <label> --reason "<file:line> - why"
                            [--evidence-url https://...] [--json]                         labsec.mark/v1 (docs/TRIAGE.md)
-bin/labsec approve-fp <dd-id> [--json]      # HUMAN ONLY, interactive terminal           labsec.mark/v1
+bin/labsec approve-fp <dd-id> [--json]      # HUMAN ONLY, reads /dev/tty; re-checks first  labsec.mark/v1
 bin/labsec reject-fp <dd-id> --note "why" [--json]                                       labsec.mark/v1
 bin/labsec fp-review [<project>] [--json]                                                labsec.fp-review/v1
 bin/labsec unmark-fp <dd-id> [--json]                                                    labsec.mark/v1
@@ -114,14 +114,17 @@ One table in `labsec/tools.py` (`TOOLS`) lists every tool with its runner, categ
 | `trivy` | sca (also iac, container) | always | Trivy Scan |
 | `osv-scanner` | sca | online and the scope has a lockfile or manifest | OSV Scan |
 | `zizmor` | iac | the scope has `.github/workflows/*.yml`; offline audits only, no GitHub token | SARIF (its own test, `zizmor`) |
-| `hadolint` | iac | the scope has a `Dockerfile`, `*.Dockerfile` or `Containerfile` | Hadolint Dockerfile check |
+| `hadolint` | iac | the scope has a `Dockerfile`, `*.Dockerfile` or `Containerfile` | Hadolint Dockerfile check (only the security rules `DL3002`, `DL3020`, `DL3026`, `DL3064` keep a blocking level; the rest import as Info, see [RULES.md](RULES.md#hadolint-which-rules-block)) |
 | `syft` | sbom | always; writes `syft-sbom.cdx.json` in the run's `raw/` folder, nothing is imported | none |
 | `sonarqube` | quality | always | SonarQube Scan |
 | `zap` | dast | `.appsec.yml` declares a target | ZAP Scan |
 
 A tool with nothing to look at is `skipped` with a reason (for example `no .github/workflows in scope`), never `failed`.
 `LABSEC_OFFLINE=1` skips TruffleHog (`offline: verification needs the provider`) and OSV-Scanner (`offline: OSV-Scanner
-queries api.osv.dev`); the other tools never contact the network. The gate requires TruffleHog and Syft when online,
+queries api.osv.dev`) and turns off the network checks of `mark-fp`. It does **not** cover Trivy: Trivy downloads its
+vulnerability database at runtime (its command has no `--skip-db-update`; the copy is cached in
+`<cache dir>/tool-cache/trivy`), so Trivy still uses the network, whatever the switch says. Opengrep, ESLint, Gitleaks,
+zizmor, Hadolint and Syft run with `network_mode: none` in `compose.yaml`. The gate requires TruffleHog and Syft when online,
 OSV-Scanner when online and the scope has a lockfile, Hadolint when the scope has a Dockerfile and zizmor when it has
 workflows; a skip for one of these reasons never fails the gate. Each tool imports into its own DefectDojo test, and
 DefectDojo closes old findings per test type, so one tool's import never closes another tool's findings. Existing
@@ -155,6 +158,10 @@ with the valid list and nothing runs or imports.
 - **Trivy always runs whole** (`vuln,misconfig`) when any of `sca`, `iac` or `container` is selected, and its tool row says
   so. Its scanners share one DefectDojo test, so a run limited to one scanner would close the other scanner's findings
   on import.
+- **`--category quality` also runs ESLint** on a TypeScript or JavaScript project, because SonarQube reads ESLint's report
+  as external issues and would otherwise close them on import. ESLint is then not imported and has no row in the summary; if it
+  fails, the run lists it as `failed` (reason starts with "ran only to feed SonarQube external issues", exit 3) and SonarQube
+  does not receive the external issues.
 - **SonarQube** is required only when the run uses it: `quality`, or `sast` on a C# project (the .NET step feeds it). On
   a project without C#, a `sast` or `secrets` run works with SonarQube down. DefectDojo is always required.
   ESLint's report feeds SonarQube only when ESLint ran in the same lap; without it SonarQube simply gets no external issues.

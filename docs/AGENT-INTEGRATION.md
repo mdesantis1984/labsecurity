@@ -47,7 +47,7 @@ writes nothing to it.
   the names from `<LABSECURITY_DIR>/bin/scan --list-categories` (secrets, sast, quality, sca, iac, container, dast, sbom).
   Full lap is the default. `--category secrets,sast` is a partial run: say "PARTIAL, not a pass" in your report.
 - `LABSEC_OFFLINE=1` skips TruffleHog and OSV-Scanner and makes every false-positive claim only `proposed`. Use it only if
-  the user asks, and say so in the report.
+  the user asks, and say so in the report. It does not cover Trivy, which still downloads its vulnerability database.
 - If the lab does not start, the PR is BLOCKED: report the failing checks of `<LABSECURITY_DIR>/bin/scan --doctor`. Do
   not stop, recreate or clean the lab's containers.
 - Put the gate's `pr_body` summary (or `labsec report <project> --pr-body`) in the PR description, and in your final

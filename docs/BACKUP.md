@@ -8,7 +8,7 @@
 | DefectDojo database (findings, history, false positives, accepted risks) | `pg_dump -Fc` inside `dd-db` | `defectdojo.dump` |
 | DefectDojo media (uploaded files) | `tar` of the `labsecurity_dd_media` volume | `defectdojo-media.tgz` |
 
-Not backed up (rebuilt automatically): SonarQube Elasticsearch indexes (`sonar_data`), Valkey, scanner caches, and the
+Not backed up (rebuilt automatically): SonarQube Elasticsearch indexes (`sonar_data`), Valkey (`dd_valkey`: only the Celery queue and cache, it can be emptied), scanner caches, and the
 false-positive evidence cache `<data root>/evidence/` (public KEV, EPSS and OSV answers; it is disposable and refilled on demand).
 The SBOM that Syft writes into each run folder (`<data root>/runs/`) is not part of the backup either.
 
@@ -83,22 +83,35 @@ docker compose exec -T dd-db pg_restore --list < "$d/defectdojo.dump" | head
 
 ## Restore
 
-Restoring replaces the current data. Stop the applications first, keep the databases running.
+Restoring replaces the current data. Restore into **freshly recreated, empty** databases, never over the existing ones: a
+restore over leftovers can leave a mix of old and new rows. The user and database names come from each container's own
+`POSTGRES_USER` and `POSTGRES_DB` variables. If you are an agent, ask the user before stopping the applications.
 
 ```bash
 d="<data root>/backups/<timestamp>"
-docker compose stop sonarqube dd-nginx dd-uwsgi dd-celeryworker dd-celerybeat
+docker compose stop sonarqube dd-nginx dd-uwsgi dd-celeryworker dd-celerybeat      # the databases and Valkey stay up
 
-# SonarQube
-docker compose exec -T sonar-db pg_restore -U sonarqube -d sonarqube --clean --if-exists --no-owner < "$d/sonarqube.dump"
+# 1. recreate both databases (this drops what is there now)
+docker compose exec -T sonar-db sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE IF EXISTS $POSTGRES_DB WITH (FORCE);" -c "CREATE DATABASE $POSTGRES_DB OWNER $POSTGRES_USER;"'
+docker compose exec -T dd-db    sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE IF EXISTS $POSTGRES_DB WITH (FORCE);" -c "CREATE DATABASE $POSTGRES_DB OWNER $POSTGRES_USER;"'
 
-# DefectDojo
-docker compose exec -T dd-db pg_restore -U defectdojo -d defectdojo --clean --if-exists --no-owner < "$d/defectdojo.dump"
+# 2. restore: all or nothing, stop at the first error, and look at the exit status
+docker compose exec -T sonar-db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --exit-on-error --single-transaction --no-owner' < "$d/sonarqube.dump"; echo "sonarqube restore exit: $?"
+docker compose exec -T dd-db    sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --exit-on-error --single-transaction --no-owner' < "$d/defectdojo.dump"; echo "defectdojo restore exit: $?"
+
+# 3. media
 docker run --rm -i -v labsecurity_dd_media:/media alpine:3.24.4 tar -C /media -xzf - < "$d/defectdojo-media.tgz"
+
+# 4. Valkey holds only the Celery queue and cache and is not backed up: empty it so stale tasks do not run on restored data
+docker compose exec -T valkey valkey-cli FLUSHALL
 
 docker compose up -d --wait
 bin/scan --doctor
 ```
+
+**Both restore exit codes must be `0`.** Any other value means that database is empty or unusable: stop, keep the backup
+and do not start the applications. Afterwards compare `labsec findings <project> --open | head -1` and `--blocking` with the
+numbers you noted before the backup.
 
 SonarQube rebuilds its search indexes on start after a restore; the first start takes longer.
 The credential files in the config folder (`~/.config/labsecurity/` on Linux, `<data root>/config` on macOS) must be the ones that match the restored data

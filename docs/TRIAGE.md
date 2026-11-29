@@ -87,22 +87,25 @@ bad HTTP status, data that does not match the expected schema) is `unavailable`:
 | **rejected** | any check contradicts the claim | nothing is written; the output names the failing check and its public source URL | 2 |
 | **proposed** | Critical or High (always), or any check is `needs_human` or `unavailable` | a note and the tags `labsec-to-confirm` + `labsec-fp-proposed`; `false_p` is **not** set: the finding stays active and keeps blocking the gate | 0 |
 | **accepted** | Medium/Low/Info and every check passes | as before: note, `false_p=true`, `active=false`, tag `labsec-fp` | 0 |
+| **already_false_positive** | the finding is already a false positive (`false_p`) | nothing is written or queried; `changed` is `false`. A mark of LabSecurity with no recorded justification is *legacy* (`legacy: true`): run `labsec unmark-fp <id>` and then `mark-fp` again to give it evidence | 0 |
+
+Exit 0 of `mark-fp` does **not** mean "marked": read `outcome`. Only `accepted` closes the finding; `proposed` keeps it open and blocking.
 
 The note records the label, the reason, the evidence URL, each check with its result and source, the actor
 (`LABSEC_ACTOR`, default `agent`), the UTC date and a **review date** (+90 days).
 
 ### `approve-fp`, `reject-fp`, `fp-review`
 
-- `labsec approve-fp <id>` is **human only**. It works only on findings tagged `labsec-fp-proposed`, needs stdin **and** stdout to be a terminal, shows the proposal and asks to type the finding id. Without a terminal, or with a different id, it exits 1 and changes nothing. There is no `--yes`, no environment variable and no other bypass (`tests/unit/test_fp_workflow.py` pins it). On success it sets `false_p`, tag `labsec-fp`, removes `labsec-fp-proposed` and `labsec-to-confirm`, and adds the note "approved by <LABSEC_ACTOR or OS user> on <date>" with a new review date.
+- `labsec approve-fp <id>` is **human only**. It works only on findings tagged `labsec-fp-proposed`, needs stdin **and** stdout to be a terminal and also a controlling terminal: the typed finding id is read from `/dev/tty`, never from stdin, and the command refuses if `/dev/tty` cannot be opened. It shows the proposal, **runs the evidence checks again** and prints them, and only then asks to type the finding id. If a check now rejects the claim it exits 2, asks nothing and changes nothing. Without a terminal, or with a different id, it exits 1 and changes nothing. There is no `--yes`, no environment variable and no other bypass (`tests/unit/test_fp_workflow.py` pins it). On success it sets `false_p`, tag `labsec-fp`, removes `labsec-fp-proposed` and `labsec-to-confirm`, and adds the note "approved by <LABSEC_ACTOR or OS user> on <date>. OS user: <account>" with a new review date; `LABSEC_ACTOR` is only a declared name, the OS user is recorded next to it.
 - `labsec reject-fp <id> --note "..."` withdraws a proposal (no terminal needed: it only keeps the finding blocking). The finding keeps `labsec-to-confirm`.
-- `labsec fp-review [<project>]` is read-only: it lists false positives marked by LabSecurity whose review date has passed, and **legacy** ones (tag `labsec-fp` but no justification in the notes, shown as "legacy, no evidence"). Legacy marks keep working untouched and `unmark-fp` still reverts them; re-check them with `mark-fp --justification ...`.
+- `labsec fp-review [<project>]` is read-only: it lists false positives marked by LabSecurity whose review date has passed, and **legacy** ones (tag `labsec-fp` but no justification in the notes, shown as "legacy, no evidence"). Legacy marks keep working untouched. To re-check one, run `labsec unmark-fp <id>` first and then `labsec mark-fp <id> --justification ...`: `mark-fp` on a finding that is still a false positive changes nothing (`outcome: already_false_positive`).
 
 ### Offline, cache and privacy
 
-- `LABSEC_OFFLINE=1`: no network check is made and every one is `unavailable`, so every claim is only proposed.
+- `LABSEC_OFFLINE=1`: no network check is made and every one is `unavailable`, so every claim is only proposed. It also skips TruffleHog and OSV-Scanner in a lap, and does **not** cover Trivy's database download.
 - KEV, EPSS and OSV answers are cached under `<data root>/evidence/` (files mode 600) for 24 h. If a refresh fails, the last good copy (up to 7 days old) is used and the note says so; an invalid answer never replaces a good cache.
 - The HTTP client ignores proxy environment variables (set `LABSEC_EVIDENCE_PROXY` to use one), has timeouts, retries twice and caps the size of answers. The User-Agent is generic (`labsecurity-evidence/<version>`).
-- **Only public identifiers leave the machine**: CVE/GHSA ids (to CISA, FIRST and OSV) and the evidence URL the caller typed. Never code, file paths, project names, component names or versions (`tests/unit/test_evidence.py::test_only_public_identifiers_and_the_evidence_url_leave_the_machine`).
+- **Only public identifiers leave the machine**: CVE/GHSA ids found in the finding's ids, rule, title and description (to CISA, FIRST and OSV; only the matched ids are used, never the rest of the text) and the evidence URL the caller typed. Never code, file paths, project names, component names or versions (`tests/unit/test_evidence.py::test_only_public_identifiers_and_the_evidence_url_leave_the_machine`).
 - TruffleHog only reports **verified** findings in LabSecurity (`--results=verified`), and verification means the detector tries the credential against the provider (for example a call to AWS). That is a known property of the scanner, not of `mark-fp`; the `trufflehog` check itself only asks DefectDojo.
 
 ## ODD tasks
@@ -142,7 +145,7 @@ Each confirmed true positive (active, not duplicate, tagged `labsec-triaged-tp`)
 | --- | --- | --- |
 | `labsec.findings/v1` | `findings` | `project`, `filter{view,severity,untriaged,limit}`, `total`, `returned`, `findings[]{id,severity,title,file,line,cwe,rule,tool,status{active,false_p,risk_accepted,mitigated,duplicate},triage,url}` |
 | `labsec.report/v1` | `report` | `project`, `branch`, `run{engagement_id,run_id,url}`, `tools`, `blocked`, `counts`, `blocking[]`, `new_critical_high[]`, `to_confirm[]`, `false_positives[]` (with `reason`, `justification`, `review_by`, `legacy`), `markdown`; `counts` also has `legacy_false_positives`, `to_confirm[]` items have `proposed_fp` |
-| `labsec.mark/v1` | `mark-fp`, `approve-fp`, `reject-fp`, `unmark-fp`, `mark` | `action`, `changed`, `finding`, `reason` (mark-fp); mark-fp also `outcome` (`accepted`/`proposed`/`rejected`), `justification`, `evidence_url`, `checks[]{name,status,detail,source}`, `reasons[]`, `review_by`; approve-fp `approved_by`, `review_by`; reject-fp `note` |
+| `labsec.mark/v1` | `mark-fp`, `approve-fp`, `reject-fp`, `unmark-fp`, `mark` | `action`, `changed`, `finding`, `reason` (mark-fp); mark-fp also `outcome` (`accepted`/`proposed`/`rejected`/`already_false_positive`, with `legacy`), `justification`, `evidence_url`, `checks[]{name,status,detail,source}`, `reasons[]`, `review_by`; approve-fp `approved_by`, `review_by`; reject-fp `note` |
 | `labsec.fp-review/v1` | `fp-review` | `project`, `today`, `review_due[]`, `legacy[]` (each `id,severity,title,file,line,url,reason,justification,review_by,status`) |
 | `labsec.tasks/v1` | `tasks` | `target`, `mode` (`dry-run`/`written`), `added[]`, `kept[]`, `true_positives`, `changed`, `content`; with `--close`: `closed`, `already_closed`, `commit` |
 | `labsec.verify/v1` | `verify-closed` | `project`, `all_mitigated`, `results[]{id,state,file,line,severity}` |

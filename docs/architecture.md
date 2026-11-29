@@ -56,8 +56,10 @@ flowchart TB
 The scanners are one-shot containers of the `tools` profile. A single table in `labsec/tools.py` (`TOOLS`: name, runner,
 category, DefectDojo scan type) drives the lap. Categories: `sast` (Opengrep, ESLint, .NET analyzers), `secrets` (Gitleaks,
 TruffleHog), `sca` (Trivy, OSV-Scanner), `iac` (zizmor, Hadolint), `sbom` (Syft), `quality` (SonarQube) and `dast` (ZAP);
-Trivy also reports `iac` and `container` findings. Syft only writes a CycloneDX SBOM into the run folder. TruffleHog and
-OSV-Scanner are the only ones that need the network (`LABSEC_OFFLINE=1` skips them); `bin/scan --category` runs a subset and is never a pass; TruffleHog and Hadolint are copyleft and
+Trivy also reports `iac` and `container` findings. Syft only writes a CycloneDX SBOM into the run folder. TruffleHog (sends
+each candidate credential to its provider), OSV-Scanner (package names and versions to `api.osv.dev`) and Trivy (downloads its
+vulnerability database at runtime) keep the Docker network; `LABSEC_OFFLINE=1` skips the first two and does **not** cover Trivy;
+the others run with `network_mode: none` (`compose.yaml`). `bin/scan --category` runs a subset and is never a pass; TruffleHog and Hadolint are copyleft and
 run only as unmodified upstream images. The tools and their conditions are listed in [CLI.md](CLI.md#tools).
 
 ## Dependency direction

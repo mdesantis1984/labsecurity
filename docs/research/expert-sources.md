@@ -7,9 +7,12 @@ that sentence was found on the live page.
 - **Checked on:** 2026-11-29. Every URL below was fetched again that day (HTTP status in each entry) and the quote was
   searched in the page text after normalizing whitespace and quotation marks. `VERIFIED` means the quote is on the page;
   `UNVERIFIED` means it was not, with the reason.
-- **Result:** 36 distinct sources, all `VERIFIED`: 11 for upgrades, 14 for false positives, 6 for additional tools and 6
-  for categories (a source can back two topics, so the topic counts add up to more than 36). Two things are
-  `UNVERIFIED` and are listed at the end, so nothing here rests on memory.
+- **Result:** 36 source entries (S01 to S36) on 35 distinct URLs, all `VERIFIED`: S06 and S32 are two quotes from the same
+  PostgreSQL page, and S16 appears under two topics. By topic: 11 for upgrades, 14 for false positives, 6 for additional
+  tools and 6 for categories (37 listings, because S16 is listed twice). Two things are `UNVERIFIED` and are listed at
+  the end, so nothing here rests on memory.
+- **"Backs" lines are the project's reading.** The quote is what the publisher says. A `Backs:` line says what LabSecurity
+  uses it for; where the quote does not itself state that, the line is marked **project inference**.
 - **What a source does and does not prove.** A quote shows what the publisher says. It does not show that LabSecurity
   applies it correctly: that is what the tests in this repository are for.
 
@@ -196,7 +199,7 @@ below, not a quoted requirement.
 - URL: <https://arxiv.org/abs/2510.02534>
 - Status: **VERIFIED** (HTTP 200, re-opened 2026-11-29)
 - Quote: "We present ZeroFalse, a framework that integrates static analysis with large language models (LLMs) to reduce false positives while preserving coverage."
-- Backs: LLM review of a finding is paired with structured evidence.
+- Backs (**project inference**; the quote only says static analysis is combined with LLMs to reduce false positives): an LLM review of a finding is paired with structured evidence.
 
 ### S21 - Can Open-Source LLM Agents Replace Static Application Security Testing Tools? (arXiv:2606.11672)
 
@@ -204,7 +207,7 @@ below, not a quoted requirement.
 - URL: <https://arxiv.org/abs/2606.11672>
 - Status: **VERIFIED** (HTTP 200, re-opened 2026-11-29)
 - Quote: "We assess each agent's performance using precision, recall, false positive count, and a calculated composite score based upon the interplay of the captured metrics, against the baseline performance of an existing, vetted Static Application Security Testing (SAST) tool, Bandit."
-- Backs: LLM agents are measured against a vetted SAST baseline, so an agent claim is treated as a claim to check.
+- Backs (**project inference**; the quote only describes how the agents were measured against a SAST baseline): an agent's claim is treated as a claim to check.
 
 ### S33 - Risk Acceptances (DefectDojo)
 
@@ -220,7 +223,7 @@ below, not a quoted requirement.
 - URL: <https://www.first.org/epss/>
 - Status: **VERIFIED** (HTTP 200, re-opened 2026-11-29)
 - Quote: "EPSS publishes a 0-1 probability (with ranking percentiles) every day for every CVE and makes the data freely and openly accessible via CSV and API"
-- Backs: EPSS is public, daily and free; score >= 0.1 sends the claim to a human.
+- Backs: EPSS is public, daily and free. **Project inference, not stated by the source:** the threshold of 0.1 above which a claim goes to a human is LabSecurity's own choice.
 
 ### S35 - Minimum Requirements for Vulnerability Exploitability eXchange (VEX)
 
@@ -228,7 +231,7 @@ below, not a quoted requirement.
 - URL: <https://www.cisa.gov/resources-tools/resources/minimum-requirements-vulnerability-exploitability-exchange-vex>
 - Status: **VERIFIED** (HTTP 200, re-opened 2026-11-29)
 - Quote: "These elements are derived from, but may not fully conform to, existing VEX documentation and implementations."
-- Backs: VEX minimum elements.
+- Backs (**project inference**; the quote only says the elements derive from existing VEX documentation): the justification labels of `mark-fp` are modeled on VEX status justifications, not required by this document.
 
 ## Topic 3: additional tools
 
