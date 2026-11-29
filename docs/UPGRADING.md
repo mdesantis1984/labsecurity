@@ -58,7 +58,21 @@ demand.
 
 3. **List every product and record the numbers you will compare.** Use only commands that your *current* install has
    (the new ones, such as `fp-review`, do not exist yet). The list of products is in DefectDojo, at
-   `http://127.0.0.1:19080/product`; write down each product name. Then, for each one (as `labsec findings` accepts it):
+   `http://127.0.0.1:19080/product`. From a terminal (agents included), this read-only query prints every product with
+   its total, active, false-positive, risk-accepted and mitigated findings; save its output and run it again after the
+   upgrade, the two outputs must be identical:
+
+   ```bash
+   docker compose exec -T dd-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -F"|"' > before.txt <<'SQL'
+   SELECT p.name, count(f.id), count(f.id) FILTER (WHERE f.active), count(f.id) FILTER (WHERE f.false_p),
+          count(f.id) FILTER (WHERE f.risk_accepted), count(f.id) FILTER (WHERE f.is_mitigated)
+   FROM dojo_product p LEFT JOIN dojo_engagement e ON e.product_id = p.id LEFT JOIN dojo_test t ON t.engagement_id = e.id
+   LEFT JOIN dojo_finding f ON f.test_id = t.id GROUP BY p.name ORDER BY p.name;
+   SELECT 'notes', count(*) FROM dojo_notes;
+   SQL
+   ```
+
+   Then, for each product (as `labsec findings` accepts it):
 
    ```bash
    bin/labsec findings <project> --open | head -1                  # "<project>: N open finding(s)"
@@ -168,7 +182,8 @@ was not exercised against a real failed reindex.
 
 ## 3. Check that nothing was lost
 
-Repeat the commands from step 1 and compare, now with the new `fp-review`:
+Run the product query from step 1 again into `after.txt`; `diff before.txt after.txt` must print nothing. Then repeat
+the per-product commands and compare, now with the new `fp-review`:
 
 ```bash
 bin/labsec findings <project> --open | head -1
