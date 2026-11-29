@@ -58,6 +58,9 @@ def evaluate(
 ) -> tuple[int, list[str]]:
     """Gate verdict from one lap: (exit code, problems). Findings alone give 2; any tool/lab problem gives 3."""
     problems: list[str] = []
+    if summary.get("partial"):  # defence in depth: the gate never passes on a category scan, whatever called it
+        missing = ", ".join(summary.get("categories", {}).get("not_evaluated", [])) or "unknown"
+        problems.append(f"the lap was partial (categories not evaluated: {missing}): the gate needs the full lap")
     tools = {t["name"]: t for t in summary["tools"]}
     required = list(REQUIRED_TOOLS)
     if csharp or "dotnet-analyzers" in tools:

@@ -1,7 +1,8 @@
 # CLI reference
 
 ```text
-bin/scan <project-path> [--json] [--branch NAME]
+bin/scan <project-path> [--json] [--branch NAME] [--category LIST]
+bin/scan --list-categories [--json]
 bin/scan --doctor [--json]
 bin/scan --bootstrap
 bin/labsec <subcommand> ...      # same program (symlink): gate, findings, report, mark-fp, unmark-fp, mark, tasks, verify-closed
@@ -35,6 +36,10 @@ Nothing in LabSecurity sets `risk_accepted`: accepting a risk is a human decisio
 | 1 | usage error or invalid `.appsec.yml` | - | - |
 | 2 | completed with blocking findings | - | - |
 | 3 | lab or tool failure (treat as BLOCKED) | a check failed | failed |
+
+A partial run (`--category`, see [Scans by category](#scans-by-category)) uses the same codes, and its **0 is not a pass**: it
+only says that the selected tools found nothing blocking. `partial: true` in the JSON and the `PARTIAL RUN - not a pass`
+line in the text say so; only `bin/labsec gate` answers PASS. An unknown category exits 1 before anything runs.
 
 A finding is **blocking** when it is open (active, not a duplicate) anywhere in the project's DefectDojo product, has
 severity Critical or High, and is neither a false positive nor risk-accepted. The gate looks at everything still open, not
@@ -83,6 +88,9 @@ only at what the current run introduced, so a second run over unchanged code kee
 | `counts.blocking` | object | open blocking findings by severity |
 | `blocking_findings[]` | array | `id`, `severity`, `title`, `file`, `line` (nullable), `cwe` (nullable), `tool` |
 | `errors` | array of strings | lab or tool failures; any entry or a `failed` tool makes the exit code 3 |
+| `partial` | boolean | additive. `true` when some category was not evaluated (a `--category` run); `false` on the full lap. Absent in the summary of a run that stopped before the lap (usage error, lab not ready) |
+| `categories` | object | additive. `selected` and `not_evaluated`: category names (see [Scans by category](#scans-by-category)). A partial run never reports "no findings" for what it did not run |
+| `blocking_split` | object, partial runs only | additive. `from_tools_run` and `from_tools_not_run`: how many of `blocking_findings` come from tools of this run and how many are older findings of tools that did not run |
 
 No credential value ever appears in the output: Gitleaks runs with `--redact`, and tokens are passed to the tools by
 environment variable only.
@@ -116,6 +124,48 @@ products only gain new tests, and `labsec.summary/v1` only gains the optional `t
 
 TruffleHog results are written to `raw/trufflehog.jsonl` without the credential value: `Raw` and `RawV2` are replaced by
 their SHA-256 and `StructuredData`, `SecretParts` and `ExtraData` are emptied before anything is imported or summarized.
+
+## Scans by category
+
+```bash
+bin/scan <project> --category secrets,sast        # a comma list; the option can also be repeated
+bin/scan --list-categories [--json]               # labsec.categories/v1: name, description, tools, also
+```
+
+Without `--category` every category runs: today's full lap, unchanged. A tool runs when **any** of its categories is
+selected, in the usual order (ESLint before SonarQube). The names are case-insensitive; an unknown or empty name exits 1
+with the valid list and nothing runs or imports.
+
+| Category | Tools | What it covers |
+| --- | --- | --- |
+| `secrets` | `gitleaks`, `trufflehog` | credentials in the code and the history; verified ones are Critical |
+| `sast` | `opengrep`, `eslint`, `dotnet-analyzers` | static analysis of the source |
+| `quality` | `sonarqube` | code quality and maintainability |
+| `sca` | `trivy`, `osv-scanner` | known vulnerabilities in dependencies |
+| `iac` | `zizmor`, `hadolint`, `trivy` (config) | Dockerfiles, GitHub Actions workflows, configuration |
+| `container` | `trivy` (config) | container configuration findings |
+| `dast` | `zap` | dynamic scan of a loopback target declared in `.appsec.yml` |
+| `sbom` | `syft` | CycloneDX SBOM saved in the run folder |
+
+- **Trivy always runs whole** (`vuln,misconfig`) when any of `sca`, `iac` or `container` is selected, and its tool row says
+  so. Its scanners share one DefectDojo test, so a run limited to one scanner would close the other scanner's findings
+  on import.
+- **SonarQube** is required only when the run uses it: `quality`, or `sast` on a C# project (the .NET step feeds it). On
+  a project without C#, a `sast` or `secrets` run works with SonarQube down. DefectDojo is always required.
+  ESLint's report feeds SonarQube only when ESLint ran in the same lap; without it SonarQube simply gets no external issues.
+- **Tools that were not selected** appear in `tools` with status `skipped` and reason `category not selected`, so the table
+  stays complete. `dotnet-analyzers` still appears only on C# projects.
+- **DefectDojo**: only the selected tools import. DefectDojo closes old findings per test type, so findings of tools that
+  did not run stay exactly as they were.
+- **Blocking**: `counts.blocking` and `blocking_findings` stay product-wide, as on the full lap, so a partial run can exit 2
+  because of an older finding of a tool it did not run; `blocking_split` separates the two, and the text line says
+  `product-wide: N from tools run, M from tools not run`.
+- **Exit code**: unchanged (0, 2, 3). A clean partial run exits 0 on purpose: a new code would break every script that
+  already reads 0/1/2/3, and 3 means "lab or tool failure". The signal that it is not a pass is `partial: true`, the
+  `PARTIAL RUN - not a pass. Not evaluated: ...` line and the fact that the gate refuses partial results
+  ([GATE.md](GATE.md)). Never treat the exit code 0 of a `--category` run as a pass.
+- `.appsec.yml` has no `categories` key (the file schema is unchanged; an unknown key is rejected): the choice belongs to
+  the person running the scan.
 
 ## `labsec.doctor/v1` (`scan --doctor --json`)
 

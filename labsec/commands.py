@@ -113,7 +113,21 @@ def _error(message: str, as_json: bool, code: int) -> int:
     return code
 
 
+GATE_NO_CATEGORIES = "the gate always runs the full lap: it has no --category or --list-categories option (use `scan --category` for a partial run)"
+
+
+def _category_option(argv: list[str]) -> bool:
+    """True when `argv` carries `--category`, `--list-categories` or an abbreviation of them (argparse accepts prefixes)."""
+    for arg in argv:
+        name = arg.split("=", 1)[0]
+        if len(name) > 3 and name.startswith("--") and ("--category".startswith(name) or "--list-categories".startswith(name)):
+            return True
+    return False
+
+
 def dispatch(argv: list[str]) -> int:
+    if argv[:1] == ["gate"] and _category_option(argv):
+        return _error(GATE_NO_CATEGORIES, "--json" in argv, 1)
     args = build_parser().parse_args(argv)
     as_json = args.json
     if args.command == "gate":

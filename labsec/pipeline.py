@@ -51,12 +51,20 @@ def _failure(slug, branch, run_id, errors, as_json, code=EXIT_FAILURE, tool_list
     return code
 
 
-def run_scan(project_arg: str, *, as_json: bool, branch_arg: str | None, paths: Paths | None = None, sink=None) -> int:
+def run_scan(
+    project_arg: str, *, as_json: bool, branch_arg: str | None, paths: Paths | None = None, sink=None, categories=None
+) -> int:
+    """One lap. `categories` (the raw `--category` values) limits it to the tools of those categories: a partial run,
+    never a pass. None (the default, and the only thing the gate uses) is the full lap."""
     paths = paths or Paths.from_env()
     started = datetime.now(timezone.utc)
     run_id = started.strftime("%Y%m%dT%H%M%SZ")
     project = Path(project_arg).expanduser().resolve()
     slug = slugify(project.name)
+    try:
+        selected = tools.parse_categories(categories)
+    except tools.CategoryError as exc:
+        return _failure(slug, "", run_id, [str(exc)], as_json, EXIT_USAGE, sink=sink)
     if not project.is_dir():
         return _failure(slug, "", run_id, [f"project path is not a directory: {project_arg}"], as_json, EXIT_USAGE, sink=sink)
 
@@ -81,8 +89,8 @@ def run_scan(project_arg: str, *, as_json: bool, branch_arg: str | None, paths: 
     dojo = DojoClient(cli_vars["DD_URL"], dd_token)
     sonar = SonarClient(cli_vars["SONAR_URL"], token=sonar_token)
     try:
-        dojo.check()
-        if sonar.status() != "UP" or not sonar.token_valid():
+        dojo.check()  # DefectDojo is always required: every run imports into it
+        if _needs_sonar(selected, project, appsec) and (sonar.status() != "UP" or not sonar.token_valid()):
             raise RuntimeError("SonarQube is not UP or the token is invalid (run `bin/scan --doctor`)")
     except (DojoError, RuntimeError, Exception) as exc:  # noqa: BLE001 - preflight failure is a lab failure
         return _failure(
@@ -97,13 +105,22 @@ def run_scan(project_arg: str, *, as_json: bool, branch_arg: str | None, paths: 
     try:
         with HeavyLock(paths.lock_path, owner=f"scan {slug}"):
             return _locked_scan(
-                paths, project, slug, branch, commit, run_id, started, appsec, cli_vars, project_vars, known, dojo, sonar, sonar_token, as_json, sink
+                paths, project, slug, branch, commit, run_id, started, appsec, cli_vars, project_vars, known, dojo, sonar, sonar_token, as_json, sink, selected
             )
     except LockBusy as exc:
         return _failure(slug, branch, run_id, [str(exc)], as_json, sink=sink)
 
 
-def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, cli_vars, project_vars, known, dojo, sonar, sonar_token, as_json, sink=None) -> int:
+def _needs_sonar(selected, project, appsec) -> bool:
+    """SonarQube is required by the full lap, by `quality` and by `sast` on a C# project (the .NET step feeds it)."""
+    if selected is None:
+        return True
+    names = tools.tools_for(selected)
+    csharp = "dotnet-analyzers" in names and "sonarqube" not in names and bool(detect_languages(project, appsec.exclude).get("csharp"))
+    return tools.needs_sonar(selected, csharp)
+
+
+def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, cli_vars, project_vars, known, dojo, sonar, sonar_token, as_json, sink=None, categories=None) -> int:
     run_dir = private_dir(paths.run_dir(slug, run_id))
     private_dir(run_dir / "raw")
     private_dir(paths.tool_cache_dir)
@@ -137,13 +154,21 @@ def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, 
         return _failure(slug, branch, run_id, [f"work copy: {redact(str(exc), known)}"], as_json, sink=sink)
 
     outcomes: list[tools.ToolOutcome] = []
+    chosen = set(tools.tools_for(categories))
+    to_run = tools.runner_names(categories, csharp=bool(langs.get("csharp")))
     for name, runner in tools.runners():
+        if name not in to_run:
+            continue
         _log(f"running {name}")
         try:
             result = runner(ctx)
         except Exception as exc:  # noqa: BLE001 - one tool failing must not hide the others
             result = tools.ToolOutcome(name, "failed", reason=redact(str(exc), known)[:300])
         for outcome in result if isinstance(result, list) else [result]:
+            if outcome.name not in chosen:  # the SonarQube step also yields dotnet-analyzers, and the reverse: only the selected one counts
+                continue
+            if outcome.name == "trivy" and outcome.status == "ok" and tools.trivy_note(categories):
+                outcome.reason = tools.trivy_note(categories)
             _log(f"  {outcome.name}: {outcome.status}" + (f" ({outcome.reason})" if outcome.reason else ""))
             outcomes.append(outcome)
 
@@ -199,6 +224,11 @@ def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, 
         if outcome.artifact is not None:
             row["artifact"] = str(outcome.artifact)
         tool_rows.append(row)
+    missing = [row.name for row in tools.TOOLS if row.name not in chosen]
+    if missing:  # a partial run keeps the table complete: what was not selected is skipped, never "no findings"
+        tool_rows += [{"name": name, "status": "skipped", "findings": 0, "reason": tools.PARTIAL_REASON} for name in missing]
+        order = [row.name for row in tools.TOOLS]
+        tool_rows.sort(key=lambda row: order.index(row["name"]))
     summary = build_summary(
         project=slug,
         branch=branch,
@@ -209,6 +239,7 @@ def _locked_scan(paths, project, slug, branch, commit, run_id, started, appsec, 
         blocking_findings=blocking_findings,
         errors=errors,
         scope=scan_scope.to_summary(),
+        categories={"selected": list(tools.CATEGORIES if categories is None else categories), "not_evaluated": tools.not_evaluated(categories)},
     )
     summary_path = run_dir / "summary.json"
     summary_path.write_text(render_json(summary), encoding="utf-8")

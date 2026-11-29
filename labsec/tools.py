@@ -127,6 +127,10 @@ class ToolSpec:
     test_title: str | None = None
     secondary: tuple[str, ...] = ()
 
+    @property
+    def categories(self) -> tuple[str, ...]:
+        return (self.category, *self.secondary)
+
 
 # Order is the run order: ESLint runs before SonarQube because its report is imported there as external issues.
 TOOLS: tuple[ToolSpec, ...] = (
@@ -150,6 +154,96 @@ def spec(name: str) -> ToolSpec:
         if row.name == name:
             return row
     raise KeyError(name)
+
+
+# ----------------------------------------------------------------------------- categories (D5)
+# What `scan --category` accepts, in the order the tools and the docs list them. A tool runs when ANY of its categories
+# is selected; with no selection every tool runs, which is the full lap and the only thing the gate accepts.
+CATEGORIES: dict[str, str] = {
+    "secrets": "Credentials in the code and in the git history (verified ones are Critical).",
+    "sast": "Static analysis of the source: injection, XSS, unsafe APIs, .NET security analyzers.",
+    "quality": "Code quality and maintainability (SonarQube).",
+    "sca": "Known vulnerabilities in third-party dependencies.",
+    "iac": "Infrastructure as code: Dockerfiles, GitHub Actions workflows and configuration files.",
+    "container": "Container and image configuration findings.",
+    "dast": "Dynamic scan of a running application on loopback (ZAP; needs a target in .appsec.yml).",
+    "sbom": "Software bill of materials of the project (saved in the run folder, nothing is imported).",
+}
+PARTIAL_REASON = "category not selected"
+
+
+class CategoryError(ValueError):
+    """An unknown or empty category name. The message lists the valid ones."""
+
+
+def valid_categories() -> str:
+    return "valid categories: " + ", ".join(CATEGORIES)
+
+
+def parse_categories(values) -> tuple[str, ...] | None:
+    """`--category` values (each one may be a comma list) -> the selected categories in table order, or None for all."""
+    if not values:
+        return None
+    chosen: set[str] = set()
+    for value in values:
+        for token in str(value).split(","):
+            name = token.strip().lower()
+            if name not in CATEGORIES:
+                what = f"unknown category {name!r}" if name else "empty category name"
+                raise CategoryError(f"{what}; {valid_categories()}")
+            chosen.add(name)
+    return tuple(name for name in CATEGORIES if name in chosen)
+
+
+def tools_for(categories) -> list[str]:
+    """Names of the registry tools selected by `categories` (None = all), in run order."""
+    if categories is None:
+        return [row.name for row in TOOLS]
+    wanted = set(categories)
+    return [row.name for row in TOOLS if wanted & set(row.categories)]
+
+
+def runner_names(categories, csharp: bool = False) -> set[str]:
+    """Runners to execute. On a C# project the SonarQube runner also produces dotnet-analyzers, so it runs for either."""
+    names = set(tools_for(categories))
+    if "dotnet-analyzers" in names and csharp:
+        names.add("sonarqube")
+    return names
+
+
+def needs_sonar(categories, csharp: bool) -> bool:
+    """SonarQube must be UP only when a selected category runs it: `quality`, or `sast` on a C# project."""
+    names = set(tools_for(categories))
+    return "sonarqube" in names or ("dotnet-analyzers" in names and csharp)
+
+
+def not_evaluated(categories) -> list[str]:
+    selected = set(CATEGORIES if categories is None else categories)
+    return [name for name in CATEGORIES if name not in selected]
+
+
+def trivy_note(categories) -> str | None:
+    """Trivy always runs whole: its scanners share one DefectDojo test, so a run limited to `vuln` or to `misconfig`
+    would close the other half's findings on import. Said in the tool row whenever it ran for a subset of its kinds."""
+    if categories is None or set(spec("trivy").categories) <= set(categories):
+        return None
+    return (
+        f"ran whole (scanners {TRIVY_SCANNERS}), not limited to the selected categories: "
+        "its scanners share one DefectDojo test and a limited import would close the other scanners' findings"
+    )
+
+
+def list_categories() -> list[dict]:
+    """The `--list-categories` data: every category with its primary tools, the tools that only partly cover it and a description."""
+    return [
+        {
+            "name": name,
+            "description": description,
+            "tools": [row.name for row in TOOLS if row.category == name],
+            "also": [row.name for row in TOOLS if name in row.secondary],
+        }
+        for name, description in CATEGORIES.items()
+    ]
 
 
 def runners() -> list[tuple[str, Callable]]:

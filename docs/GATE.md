@@ -10,6 +10,14 @@ Run it before every pull request. It guarantees that the lab is up, runs one ful
 2. **Lap**: the same pipeline as `bin/scan` (one heavy lock, work copy, import into DefectDojo). The summary is captured, not printed.
 3. **Verdict** from the DefectDojo-backed summary.
 
+## Always the full lap
+
+The gate has no `--category` option (`labsec gate <project> --category <name>` exits 1 and runs nothing) and never accepts
+a partial result. It always asks for the full lap, and `evaluate()` also refuses any summary with `partial: true` (exit 3,
+problem `the lap was partial ...`), whatever produced it. A run of `bin/scan --category ...`
+([CLI.md](CLI.md#scans-by-category)) is for working on one kind of finding; it is never a PASS and never replaces the gate
+before a pull request.
+
 ## Exit codes
 
 | Code | Verdict | Meaning |
