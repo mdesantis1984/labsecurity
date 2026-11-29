@@ -22,9 +22,9 @@ from labsec.reports import split_eslint
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.integration
 
-OPENGREP = "labsecurity/opengrep:2.0.0-r2"
-ESLINT = "labsecurity/eslint:10.15.0"
-ZAP = "labsecurity/zap:2.17.0-r2"
+OPENGREP = "labsecurity/opengrep:2.1.0-r1"
+ESLINT = "labsecurity/eslint:10.16.0"
+ZAP = "labsecurity/zap:2.17.1-r1"
 GITLEAKS = "docker.io/zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
 
 

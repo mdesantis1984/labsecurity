@@ -33,18 +33,18 @@ against the pinned version, the others are the upstream project's general licens
 
 | Component | Version | License | Obtained from |
 | --- | --- | --- | --- |
-| Opengrep engine * | v2.0.0 | LGPL-2.1 | GitHub release binary, checksum-pinned |
+| Opengrep engine * | v2.1.0 | LGPL-2.1 | GitHub release binary, checksum-pinned |
 | Gitleaks * | v8.30.1 | MIT | `zricethezav/gitleaks` image |
 | Trivy * | 0.76.2 | Apache-2.0 | `aquasec/trivy` image |
-| OWASP ZAP * and the beta rule add-ons * | 2.17.0; pscanrulesBeta v50, ascanrulesBeta v67 | Apache-2.0 | `zaproxy/zap-stable` image; zap-extensions releases, checksum-pinned |
+| OWASP ZAP * and the beta rule add-ons * | 2.17.1; pscanrulesBeta v50, ascanrulesBeta v67 | Apache-2.0 | `zaproxy/zap-stable` image; zap-extensions releases, checksum-pinned |
 | SonarQube Community Build * | 26.11.0.134175 | LGPL-3.0 | `sonarqube` image |
-| sonar-scanner CLI | 12.4.0.4321_8.4.0 | LGPL-3.0 | `sonarsource/sonar-scanner-cli` image |
+| sonar-scanner CLI | 12.5.0.4351_8.5.0 | LGPL-3.0 | `sonarsource/sonar-scanner-cli` image |
 | SonarScanner for .NET | 12.1.0 | LGPL-3.0 | NuGet |
-| DefectDojo | 3.5.200 | BSD-3-Clause | `defectdojo/defectdojo-django` and `-nginx` images |
-| PostgreSQL | 18.6 | PostgreSQL License | `postgres` image |
-| Valkey | 9.1.2 | BSD-3-Clause | `valkey/valkey` image |
+| DefectDojo | 3.5.300 | BSD-3-Clause | `defectdojo/defectdojo-django` and `-nginx` images |
+| PostgreSQL | 18.7 | PostgreSQL License | `postgres` image |
+| Valkey | 9.2.1 | BSD-3-Clause | `valkey/valkey` image |
 | .NET SDK and CA analyzers * | 10.0.404 | MIT | `mcr.microsoft.com/dotnet/sdk` image |
-| Node.js | 24 | MIT | `node` image |
+| Node.js | 26 | MIT | `node` image |
 | Alpine Linux | 3.24.4 | mixed open-source licenses per package | `alpine` image |
 | PyYAML | see `uv.lock` | MIT | PyPI, installed by `uv` on your machine |
 | Requests | see `uv.lock` | Apache-2.0 | PyPI, installed by `uv` on your machine |
@@ -59,7 +59,7 @@ against the pinned version, the others are the upstream project's general licens
 | GitLab `sast-rules` * | commit `83144bd2ec7d3200cda96347fa923f81c8ad8413` | MIT; `rules/lgpl` LGPL-3.0; `rules/lgpl-cc` LGPL + Commons Clause | `rules/gitlab` (GitLab EE license) is **not** used |
 | Trail of Bits `semgrep-rules` * | commit `31390b3a99c04c81522d1b37c8d1900aa2dd4094` | **AGPL-3.0** | internal use only |
 | SecurityCodeScan.VS2019 * | 5.6.7 | LGPL-3.0-or-later | unmaintained since 2022 |
-| Meziantou.Analyzer * | 3.0.341 | MIT | |
+| Meziantou.Analyzer * | 3.0.343 | MIT | |
 | Roslynator.Analyzers * | 5.0.1 | Apache-2.0 | |
 | ESLint, `@eslint/js`, typescript-eslint, angular-eslint, globals * | see `docker/eslint/package-lock.json` | MIT | |
 | TypeScript * | 6.0.3 | Apache-2.0 | |
