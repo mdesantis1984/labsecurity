@@ -5,7 +5,8 @@ bin/scan <project-path> [--json] [--branch NAME] [--category LIST]
 bin/scan --list-categories [--json]
 bin/scan --doctor [--json]
 bin/scan --bootstrap
-bin/labsec <subcommand> ...      # same program (symlink): gate, findings, report, mark-fp, unmark-fp, mark, tasks, verify-closed
+bin/labsec <subcommand> ...      # same program (symlink): gate, findings, report, mark-fp, approve-fp, reject-fp, unmark-fp,
+                                 #   fp-review, mark, tasks, verify-closed
 ```
 
 ## Subcommands
@@ -15,7 +16,11 @@ bin/labsec gate <project> [--branch X] [--json]                      pre-PR gate
 bin/labsec findings <project> [--new|--open|--blocking] [--severity critical,high]
                               [--limit N] [--untriaged] [--run latest] [--json]          labsec.findings/v1 (docs/TRIAGE.md)
 bin/labsec report <project> [--run latest] [--pr-body] [--out DIR] [--no-save] [--json]  labsec.report/v1
-bin/labsec mark-fp <dd-id> --reason "<file:line> - why" [--json]                         labsec.mark/v1
+bin/labsec mark-fp <dd-id> --justification <label> --reason "<file:line> - why"
+                           [--evidence-url https://...] [--json]                         labsec.mark/v1 (docs/TRIAGE.md)
+bin/labsec approve-fp <dd-id> [--json]      # HUMAN ONLY, interactive terminal           labsec.mark/v1
+bin/labsec reject-fp <dd-id> --note "why" [--json]                                       labsec.mark/v1
+bin/labsec fp-review [<project>] [--json]                                                labsec.fp-review/v1
 bin/labsec unmark-fp <dd-id> [--json]                                                    labsec.mark/v1
 bin/labsec mark <dd-id> (--true-positive [--note T] | --to-confirm) [--json]             labsec.mark/v1
 bin/labsec tasks <project> [--out F | --feature-doc F] [--dry-run] [--json]              labsec.tasks/v1
@@ -24,8 +29,8 @@ bin/labsec verify-closed <project> <dd-id...> [--json]                          
 ```
 
 Query and triage commands read the DefectDojo API only. Failures with `--json` print `{"schema": "labsec.error/v1", "error": "...", "exit_code": N}`.
-Exit codes: `gate` as below (0 PASS, 1 cannot start, 2 findings, 3 lab/tool failure); `findings`, `report`, `mark*`, `tasks`: 0 ok,
-1 usage or invalid input, 3 lab or DefectDojo failure; `verify-closed` and `tasks --close`: 2 when a finding is not mitigated.
+Exit codes: `gate` as below (0 PASS, 1 cannot start, 2 findings, 3 lab/tool failure); `findings`, `report`, `mark*`, `approve-fp`, `reject-fp`, `fp-review`, `tasks`: 0 ok,
+1 usage or invalid input (for `mark-fp`, also a missing or unknown `--justification`), 3 lab or DefectDojo failure; `verify-closed` and `tasks --close`: 2 when a finding is not mitigated; `mark-fp`: 2 when the evidence checks reject the claim.
 Nothing in LabSecurity sets `risk_accepted`: accepting a risk is a human decision.
 
 ## Exit codes

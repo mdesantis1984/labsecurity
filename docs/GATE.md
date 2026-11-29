@@ -36,6 +36,11 @@ summary, a tool that did not run or a skipped required tool all give 3.
 `dotnet-analyzers` when the project has C# files, and `zap` only when `.appsec.yml` declares a loopback `zap.target_url`
 (then it must be `ok`; without a declared target ZAP is `skipped` and not required).
 
+Online, `trufflehog` and `syft` are also required, plus `osv-scanner` when the project has a lockfile or manifest, `hadolint`
+when it has a Dockerfile and `zizmor` when it has GitHub workflows. With `LABSEC_OFFLINE=1`, TruffleHog and OSV-Scanner are
+`skipped` and not required, so an offline gate can pass without them: say so in the PR when you run it that way. A tool with
+nothing to look at (for example no workflows) is `skipped` with a reason and never fails the gate.
+
 ## Output
 
 Text: a first line `GATE PASS|BLOCKED (reason): <project> @ <branch>`, the problems, then the PR body.
@@ -61,7 +66,7 @@ Text: a first line `GATE PASS|BLOCKED (reason): <project> @ <branch>`, the probl
 ## What to do with each result
 
 - **0**: paste `pr_body` into the PR.
-- **2**: triage with `labsec findings <project> --blocking --untriaged --json` ([TRIAGE.md](TRIAGE.md)): true positive → `mark --true-positive` + `tasks`; false positive → `mark-fp --reason "<file:line> - why"`; doubt → `mark --to-confirm`. Fix, re-run the gate. The PR stays BLOCKED until it is 0.
+- **2**: triage with `labsec findings <project> --blocking --untriaged --json` ([TRIAGE.md](TRIAGE.md)): true positive → `mark --true-positive` + `tasks`; false positive → `mark-fp <id> --justification <label> --reason "<file:line> - why"`; doubt → `mark --to-confirm`. A Critical or High false positive is only *proposed*: it keeps blocking until a person runs `labsec approve-fp <id>` in a terminal, so the PR stays BLOCKED until then. A verified secret or a CVE in the CISA KEV catalog is never accepted as a false positive. Fix, re-run the gate. The PR stays BLOCKED until it is 0.
 - **3**: read `problems`. If the lab is down: `docker compose up -d --wait` from the repo root and `bin/scan --doctor`. If it still fails, the PR is BLOCKED and the failure is reported. If another analysis holds the lock, wait and retry.
 
 ## Tests

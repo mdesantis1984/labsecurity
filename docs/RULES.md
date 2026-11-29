@@ -26,8 +26,9 @@ is built, pinned by commit, version and checksum, and lives only inside the resu
 | Roslyn analyzer NuGet packages (Meziantou, Roslynator, SecurityCodeScan) | version and SHA-256 of each `.nupkg` |
 | ESLint and its plugins | `package-lock.json` (`npm ci --ignore-scripts`, integrity hashes) on a digest-pinned Node image |
 | ZAP add-ons `pscanrulesBeta`, `ascanrulesBeta` | version and SHA-256 of each `.zap` file |
-| Gitleaks, Trivy, ZAP, .NET SDK, SonarQube | image digest |
+| Gitleaks, TruffleHog, Trivy, OSV-Scanner, zizmor, Hadolint, Syft, ZAP, .NET SDK, SonarQube | image digest |
 | Trivy vulnerability and misconfiguration databases | downloaded by Trivy at run time into the local cache (not pinned: they are data feeds) |
+| CISA KEV, FIRST EPSS and OSV answers used by the false-positive checks | queried at run time and cached for 24 hours under `<data root>/evidence/`; public data feeds, not pinned (see [TRIAGE.md](TRIAGE.md)) |
 
 The license text of every vendored pack is copied into the image (`/opt/labsec/licenses/`) next to the rules, and the rule
 files keep their original headers. The image records what it contains in `/opt/labsec/rules/PACKS` (pack and commit) and
@@ -57,20 +58,25 @@ Counts are rule ids found in the pinned artifact (rules, not files). "DD" is Def
 | `opengrep/opengrep-rules` (community rules, `security/` dirs only) | `f1d2b562b414783763fd02a6ed2736eaed622efa` | LGPL-2.1 with the Commons Clause License Condition (the repository is a fork of `semgrep/semgrep-rules`; it states its terms in its own `LICENSE`). Internal, self-hosted use only: nothing is sold or offered as a service | C#, TS, JS, Python, Go, Java, Kotlin, PHP, Ruby, Dockerfile | 843 | DD |
 | GitLab `sast-rules` | `83144bd2ec7d3200cda96347fa923f81c8ad8413` | repository MIT (GitLab Inc.); `rules/lgpl` LGPL-3.0; `rules/lgpl-cc` LGPL plus Commons Clause (internal use). `rules/gitlab` (GitLab EE license) is **not used** | C#, Go, Java, JS, Kotlin, PHP, Python, Ruby | 425 (C# 21, Go 27, Java 98, JS 95, Kotlin 58, PHP 9, Python 77, Ruby 40) | DD |
 | Trail of Bits `semgrep-rules` | `31390b3a99c04c81522d1b37c8d1900aa2dd4094` | **AGPL-3.0**. Internal use only: it is run by the lab, never redistributed, never offered over a network to third parties. Do not ship an image that contains it | Go, Java, Kotlin, JS, Python, Ruby, Terraform | 79 (Go 18, Java 2, JS 9, Kotlin 2, Python 24, Ruby 15, Terraform 9) | DD |
-| Opengrep engine | `v2.0.0` | LGPL-2.1 | - | - | - |
+| Opengrep engine | `v2.1.0` | LGPL-2.1 | - | - | - |
 | .NET SDK analyzers (`CA*`) | .NET SDK 10.0.404 | MIT | C#, VB | 100 explicit severities in `labsec.globalconfig`; all `CA` rules with `AnalysisMode=All` | security-category rules to DD; the rest to Sonar |
 | SecurityCodeScan.VS2019 | `5.6.7` | LGPL-3.0-or-later (project unmaintained since 2022; kept because it loads and fires on .NET 10) | C#, VB | about 35 ids (`SCS0000`-`SCS0034`) | DD |
-| Meziantou.Analyzer | `3.0.341` | MIT | C# | about 242 ids; the security-category ones are `MA0009` and `MA0039` | those two to DD, the rest to Sonar |
+| Meziantou.Analyzer | `3.0.343` | MIT | C# | about 242 ids; the security-category ones are `MA0009` and `MA0039` | those two to DD, the rest to Sonar |
 | Roslynator.Analyzers | `5.0.1` | Apache-2.0 | C# | about 284 ids | Sonar |
-| ESLint | `10.15.0` (`@eslint/js` 10.0.1, `globals` 17.14.0) | MIT | TS, JS | recommended set | Sonar |
-| typescript-eslint | `8.73.0` (TypeScript `6.0.3`, Apache-2.0) | MIT | TS | `strict` set, non type-aware | Sonar |
-| angular-eslint | `22.7.0` | MIT | Angular TS and templates (including inline templates) | recommended + template accessibility | Sonar |
+| ESLint | `10.16.0` (`@eslint/js` 10.0.1, `globals` 17.14.0) | MIT | TS, JS | recommended set | Sonar |
+| typescript-eslint | `8.74.0` (TypeScript `6.0.3`, Apache-2.0) | MIT | TS | `strict` set, non type-aware | Sonar |
+| angular-eslint | `22.8.0` | MIT | Angular TS and templates (including inline templates) | recommended + template accessibility | Sonar |
 | eslint-plugin-security | `4.2.1` | Apache-2.0 | JS, TS | 14 active (`detect-object-injection` is off, see below) | DD and Sonar |
 | eslint-plugin-no-unsanitized | `4.1.5` | MPL-2.0 | JS, TS | 2 (`method`, `property`) | DD and Sonar |
 | Gitleaks (default ruleset) | `v8.30.1` | MIT | any text | upstream default set, loaded with `useDefault = true` | DD |
 | LabSecurity custom Gitleaks rules (`config/gitleaks.toml`) | this repository | project license | ASP.NET/Npgsql connection strings, `appsettings*.json`, Keycloak realm exports and settings | 5 | DD |
 | Trivy | `0.76.2` | Apache-2.0 | dependencies (lockfiles) and IaC (Dockerfile, compose, Kubernetes, Terraform) | `--scanners vuln,misconfig` | DD |
-| ZAP stable | `2.17.0` | Apache-2.0 | web targets on loopback | release rules bundled in the image | DD |
+| TruffleHog | `3.100.1` | AGPL-3.0 (run only as the unmodified upstream image) | any text | upstream detectors; only results the provider **verified** (`--results=verified`) | DD |
+| OSV-Scanner | `v2.7.1` | Apache-2.0 | lockfiles and manifests | OSV database (network) | DD |
+| zizmor | `1.33.1` | MIT | GitHub Actions workflows | upstream audits, offline | DD |
+| Hadolint | `v2.15.1` | GPL-3.0 (run only as the unmodified upstream image) | Dockerfiles | upstream rules | DD |
+| Syft | `v1.57.2` | Apache-2.0 | any project | no rules: writes a CycloneDX SBOM | none |
+| ZAP stable | `2.17.1` | Apache-2.0 | web targets on loopback | release rules bundled in the image | DD |
 | ZAP `pscanrulesBeta` | `v50` (SHA-256 in `docker/zap/Dockerfile`) | Apache-2.0 (the `zap-extensions` repository license) | web targets | passive scan: 62 rules before, 68 after (baseline run on a throw-away target) | DD |
 | ZAP `ascanrulesBeta` | `v67` (SHA-256 in `docker/zap/Dockerfile`) | Apache-2.0 (the `zap-extensions` repository license) | web targets | full scan: 114 rule rows before, 143 after (same target) | DD |
 | SonarQube Community Build | `26.11.0.134175` | LGPL-3.0 | 20 languages and file types | every rule active, table below | Sonar; security issues also to DD |
@@ -80,7 +86,7 @@ stock `zap-baseline.py` / `zap-full-scan.py` scripts would otherwise download un
 passes `-z -silent` (`labsec/tools.py`, `zap_command`) and only the add-ons baked into `labsecurity/zap` load.
 
 Rule totals of the Opengrep image: **843 before, 1347 after** (843 community + 425 GitLab + 79 Trail of Bits). One rule
-fails to parse with Opengrep 2.0.0 and is removed at build time (see `EXCLUDED`):
+failed to parse with Opengrep 2.0.0 and is still removed at build time (the `EXCLUDED` file of the 2.1.0 image lists it):
 `csharp/x-gitlab-sast-rules/mit/crypto/rule-CertificateValidationDisabled.yml`.
 
 ### How a pack reaches a scan
@@ -91,7 +97,7 @@ directories (`RULE_DIRS` in `labsec/tools.py`; Terraform files load `terraform`)
 build time: it scans a throw-away target per language directory with the pinned Opengrep, removes every rule file reported as
 a rule parse error and repeats until clean, so a broken upstream rule can never abort a scan.
 
-Runtime impact on a mixed 676-file tree: **2.8 s before, 3.8 s after, 0 errors**. A whole `bin/scan` of the test fixture
+Runtime impact on a mixed 676-file tree, measured with Opengrep 2.0.0 and not repeated for 2.1.0: **2.8 s before, 3.8 s after, 0 errors**. A whole `bin/scan` of the test fixture
 (all tools, including a DefectDojo import): **26-28 s before, 29-30 s after**.
 
 ## SonarQube: every rule active
@@ -388,11 +394,11 @@ Write each rule with the same shape as the files here (`id`, `languages`, `sever
 uv run pytest tests/rules
 
 # The native Opengrep test on its own
-docker run --rm -v "$PWD":/src:ro labsecurity/opengrep:2.0.0-r2 test --taint-intrafile --strict \
+docker run --rm -v "$PWD":/src:ro labsecurity/opengrep:2.1.0-r1 test --taint-intrafile --strict \
   --config /src/rules/opengrep /src/tests/rules
 
 # Validate the rule files (downloads the public rule-lint ruleset, so it needs the network)
-docker run --rm -v "$PWD":/src:ro labsecurity/opengrep:2.0.0-r2 scan --validate --config /src/rules/opengrep
+docker run --rm -v "$PWD":/src:ro labsecurity/opengrep:2.1.0-r1 scan --validate --config /src/rules/opengrep
 ```
 
 The image is built by `docker compose --profile tools build opengrep`. The pytest wrapper skips the Docker steps when

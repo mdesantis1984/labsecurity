@@ -10,7 +10,7 @@ LabSecurity is a local AppSec lab: it orchestrates open-source scanners, stores 
 | Rules | Own Opengrep and Gitleaks rules, Python checks, and the severity mapping | Third-party rule packs, downloaded at build time and never vendored |
 | Findings | Product and engagement naming, deduplication settings, triage state transitions | The scanners' detection logic and the DefectDojo data model |
 | Deployment | `compose.yaml`, image recipes, pinned digests, backups | The images and binaries themselves, each under its own license |
-| Agent contract | The skill, the exit codes, and the policy that an agent never accepts a risk | The agent's own configuration and the project's task format |
+| Agent contract | The skill, the exit codes, and the policy that an agent never accepts a risk or approves its own false-positive proposal | The agent's own configuration and the project's task format |
 
 ## Components
 
@@ -57,7 +57,7 @@ The scanners are one-shot containers of the `tools` profile. A single table in `
 category, DefectDojo scan type) drives the lap. Categories: `sast` (Opengrep, ESLint, .NET analyzers), `secrets` (Gitleaks,
 TruffleHog), `sca` (Trivy, OSV-Scanner), `iac` (zizmor, Hadolint), `sbom` (Syft), `quality` (SonarQube) and `dast` (ZAP);
 Trivy also reports `iac` and `container` findings. Syft only writes a CycloneDX SBOM into the run folder. TruffleHog and
-OSV-Scanner are the only ones that need the network (`LABSEC_OFFLINE=1` skips them); TruffleHog and Hadolint are copyleft and
+OSV-Scanner are the only ones that need the network (`LABSEC_OFFLINE=1` skips them); `bin/scan --category` runs a subset and is never a pass; TruffleHog and Hadolint are copyleft and
 run only as unmodified upstream images. The tools and their conditions are listed in [CLI.md](CLI.md#tools).
 
 ## Dependency direction
@@ -122,7 +122,7 @@ A failure (3) always wins over findings (2): an incomplete analysis is never rep
 ## Triage cycle
 
 - `labsec findings` reads the DefectDojo API only; agents never read raw reports.
-- A false positive needs a verifiable `file:line` reason and stays listed so a person can review and revert it.
+- A false positive is a claim: it needs a justification label, a verifiable `file:line` reason and passing checks against public data (CISA KEV, FIRST EPSS, OSV, verified TruffleHog findings). Critical and High are only proposed until a person runs `approve-fp` in a terminal; every accepted mark stays listed with a review date so a person can review and revert it.
 - Accepting a risk is a human decision: no code path in LabSecurity sets `risk_accepted`, and a test enforces it.
 - A task is closed only after a new lap shows the finding as mitigated in DefectDojo, with the fix commit as evidence.
 

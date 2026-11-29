@@ -6,7 +6,7 @@ Security reports for LabSecurity must use GitHub private vulnerability reporting
 
 | Version | Supported |
 | --- | --- |
-| Latest commit on `main` | Yes |
+| Latest commit on `main` | Yes (existing installs: [docs/UPGRADING.md](docs/UPGRADING.md)) |
 | Earlier commits and forks | No |
 
 LabSecurity runs on the user's machine and publishes no hosted service, package, or image. It binds every port to `127.0.0.1` and is not meant to be reachable from a network.
@@ -20,7 +20,7 @@ Open the repository `Security` tab and select `Report a vulnerability`. Include 
 - Code in this repository: the `labsec` CLI, scripts, compose file, Dockerfiles, rules, and the agent skill.
 - Behavior that could expose the lab beyond the local machine, leak credentials or findings, modify a scanned repository, write outside the documented data folders, or let an agent accept a risk.
 
-Vulnerabilities in the upstream tools (SonarQube, DefectDojo, ZAP, and the rest) belong to their own projects.
+Vulnerabilities in the upstream tools (SonarQube, DefectDojo, ZAP, TruffleHog, Trivy, and the rest) belong to their own projects.
 
 ## Security model
 

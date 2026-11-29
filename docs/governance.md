@@ -19,7 +19,7 @@ For an external contribution, only a maintainer can merge it or provide a review
 
 ## Automated dependency PRs
 
-Dependabot is the only issue-link exception. The PR author must be `dependabot[bot]`, target `develop`, use `type:chore`, and pass every required check. A change above 1000 lines also needs an administrator-applied `size:exception` label and a concrete rationale showing why no valid split exists. Python, npm, Docker, and GitHub Actions updates are separate ecosystems to keep lockfile and digest churn reviewable; related GitHub Actions may remain grouped. Dependabot has no merge authority; the maintainer reviews and merges or rejects every update, and a new image version is accepted only after the lab's tests pass against it and [VERSIONS.md](VERSIONS.md) is updated.
+Dependabot is the only issue-link exception. The PR author must be `dependabot[bot]`, target `develop`, use `type:chore`, and pass every required check. A change above 1000 lines also needs an administrator-applied `size:exception` label and a concrete rationale showing why no valid split exists. Python, npm, Docker, and GitHub Actions updates are separate ecosystems to keep lockfile and digest churn reviewable; related GitHub Actions may remain grouped. Version updates wait 7 days after a release (`cooldown`, 14 days for a major version of the uv and npm ecosystems); security updates are exempt and arrive at once. Dependabot has no merge authority; the maintainer reviews and merges or rejects every update, and a new image version is accepted only after the lab's tests pass against it and [VERSIONS.md](VERSIONS.md) is updated.
 
 ## Delivery evidence
 

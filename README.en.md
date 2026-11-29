@@ -4,11 +4,11 @@
 
 A free, self-hosted application security lab: one command scans any repository with open-source tools, centralizes the findings in DefectDojo, and lets a coding agent turn them into verifiable tasks.
 
-[Documentation](docs/README.md) · [Try it in minutes](#try-it-in-minutes) · [Architecture](docs/architecture.md) · [Español](README.md)
+[Documentation](docs/README.md) · [Try it in minutes](#try-it-in-minutes) · [Upgrade](#upgrade-an-existing-install) · [Architecture](docs/architecture.md) · [Español](README.md)
 
 [![CI](https://github.com/mdesantis1984/labsecurity/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mdesantis1984/labsecurity/actions/workflows/ci.yml) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![Docker Compose](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white) ![Ports](https://img.shields.io/badge/ports-127.0.0.1%20only-2e7d32)
 
-![labsec 0.1.0](https://img.shields.io/badge/labsec-0.1.0-455a64) ![Opengrep 2.0.0](https://img.shields.io/badge/Opengrep-2.0.0-455a64) ![SonarQube 26.11 Community](https://img.shields.io/badge/SonarQube-26.11%20Community-455a64) ![DefectDojo 3.5.200](https://img.shields.io/badge/DefectDojo-3.5.200-455a64) ![8 tools](https://img.shields.io/badge/tools-8-6a1b9a) ![33 own gated rules](https://img.shields.io/badge/own%20rules-33%20gated-6a1b9a) ![ES/EN](https://img.shields.io/badge/languages-ES%20%7C%20EN-6a1b9a)
+![labsec 0.1.0](https://img.shields.io/badge/labsec-0.1.0-455a64) ![Opengrep 2.1.0](https://img.shields.io/badge/Opengrep-2.1.0-455a64) ![SonarQube 26.11 Community](https://img.shields.io/badge/SonarQube-26.11%20Community-455a64) ![DefectDojo 3.5.300](https://img.shields.io/badge/DefectDojo-3.5.300-455a64) ![12 tools](https://img.shields.io/badge/tools-12-6a1b9a) ![33 own gated rules](https://img.shields.io/badge/own%20rules-33%20gated-6a1b9a) ![ES/EN](https://img.shields.io/badge/languages-ES%20%7C%20EN-6a1b9a)
 
 ## A local lab, not another cloud service
 
@@ -16,10 +16,45 @@ LabSecurity brings open analyzers, a central findings database, and triage rules
 
 | What it provides | Why it matters |
 | --- | --- |
-| One full lap per project | Opengrep, Gitleaks, Trivy, ESLint, .NET analyzers, SonarQube, and optional ZAP run from one command and answer with a short summary, stable JSON, and an exit code. |
+| One full lap per project | Twelve tools run from one command (see below) and answer with a short summary, stable JSON, and an exit code. Run all of them, or only the categories you pick. |
 | Centralized findings | DefectDojo keeps one product per repository, deduplicates, and closes what was fixed; what is already triaged is never reviewed twice. |
+| False positives that need evidence | An agent's claim is checked against public data and, for Critical and High, always waits for a person. |
 | Built for agents | The skill and the pre-PR gate give an agent commands, exit codes, and triage rules it can follow without reading raw reports. |
 | Local boundary | Ports are published only on `127.0.0.1` and secrets live outside the repository with mode 600. |
+
+## The twelve tools and the categories
+
+| Category | Tools |
+| --- | --- |
+| `secrets` | Gitleaks, TruffleHog (only credentials the provider verified) |
+| `sast` | Opengrep, ESLint, .NET analyzers |
+| `quality` | SonarQube |
+| `sca` | Trivy, OSV-Scanner |
+| `iac` | zizmor (GitHub Actions), Hadolint (Dockerfiles); Trivy also reports configuration |
+| `container` | Trivy configuration findings |
+| `dast` | ZAP, only against a loopback URL declared in `.appsec.yml` |
+| `sbom` | Syft (a CycloneDX SBOM saved in the run folder) |
+
+A tool with nothing to look at is `skipped` with a reason, never `failed`. Pinned versions are in [docs/VERSIONS.md](docs/VERSIONS.md).
+
+```bash
+bin/scan ~/code/my-project                           # all categories: the full lap
+bin/scan ~/code/my-project --category secrets,sast   # only those categories
+bin/scan --list-categories                           # names, tools and what each covers
+```
+
+A run with `--category` is **partial**: its exit code 0 is not a pass, the output says `partial: true`, and only the
+full lap through `labsec gate` answers PASS before a pull request.
+
+## False positives that carry evidence
+
+Marking a false positive is a claim, not a verdict. `labsec mark-fp` needs one of eight OpenVEX-style justification labels
+and a `file:line` reason, then checks the claim against public data (CISA KEV, FIRST EPSS, OSV, and DefectDojo itself). The
+result is *accepted* (Medium, Low and Info with clean checks), *proposed* (every Critical and High, or any check that
+cannot answer) or *rejected* (a check contradicts the claim). A proposal keeps blocking until a person runs
+`labsec approve-fp <id>` in a terminal; an agent cannot. Only public identifiers leave the machine. Details in
+[docs/TRIAGE.md](docs/TRIAGE.md); the sources behind the design are quoted in
+[docs/research/expert-sources.md](docs/research/expert-sources.md).
 
 ## Try it in minutes
 
@@ -36,7 +71,7 @@ bin/scan --doctor            # every check must be ok
 The first start pulls images and takes a few minutes. To scan a repository:
 
 ```bash
-bin/scan ~/code/my-project                  # one full lap: summary and exit code
+bin/scan ~/code/my-project                  # one full lap: summary and exit code (see categories above)
 bin/labsec report my-project                # markdown report, also saved under the data folder
 bin/labsec gate ~/code/my-project --json    # pre-PR gate
 ```
@@ -52,7 +87,7 @@ Reports are saved outside the scanned repository and outside LabSecurity, under 
 | Windows (WSL2) | The Linux path inside the distribution; from Windows, `\\wsl$\<distro>\home\<user>\.local\share\labsecurity` |
 | Any | `$LABSEC_HOME`, when you set it |
 
-To use it from an agent, install the skill in `skill/labsecurity/` where your agent reads skills and paste one of the two prompts below.
+To use it from an agent, install the skill in `skill/labsecurity/` where your agent reads skills and paste one of the prompts below.
 
 ```bash
 mkdir -p ~/.claude/skills && ln -s "$PWD/skill/labsecurity" ~/.claude/skills/labsecurity   # Claude Code
@@ -76,10 +111,31 @@ skills folder and the LabSecurity data folder. Report the result of `bin/scan --
 
 ```text
 Scan this repository with LabSecurity and turn findings into tasks. Use the labsecurity skill: run `labsec gate` on this
-repository, triage every blocking finding against the real code (true positive, false positive with a file:line reason,
-or "to confirm" when in doubt), never accept a risk, then write the tasks for confirmed true positives with
+repository, triage every blocking finding against the real code (true positive; false positive with a --justification label
+and a file:line reason, knowing that Critical and High only become proposals that I approve myself with `labsec
+approve-fp`; or "to confirm" when in doubt), never accept a risk, then write the tasks for confirmed true positives with
 `labsec tasks` to a markdown file I name. Report the verdict, the number of blocking findings, the false positives with
 their reasons, the items to confirm, the tasks created and where the report was saved.
+```
+
+## Upgrade an existing install
+
+Already running LabSecurity with findings you care about? Follow [docs/UPGRADING.md](docs/UPGRADING.md). It keeps your
+DefectDojo and SonarQube data, your false-positive marks, your config folder and your reports, and adds the new tools,
+categories and evidence checks. It starts with a backup. Or paste this prompt into your agent:
+
+**Prompt 3: upgrade this LabSecurity install without losing anything**
+
+```text
+Upgrade my existing LabSecurity install to the latest release without losing anything. Find the clone (ask me if you
+cannot), then follow docs/UPGRADING.md of that clone step by step. First check free disk, write down the current commit
+and the open and blocking finding counts of every project, run scripts/backup.sh and confirm that a new backup folder
+exists. Only then run git pull, `docker compose --profile tools pull --ignore-buildable`,
+`docker compose --profile tools build`, `docker compose up -d --wait`, the PostgreSQL REINDEX commands from that guide
+and `bin/scan --doctor`. Afterwards compare the counts with the ones you wrote down. Update your copy of the skill and
+the gate instructions from docs/AGENT-INTEGRATION.md. Do not print credentials, do not touch the config folder or .env,
+and never stop the lab, delete volumes, discard local changes or push. If a step fails or the backup was skipped, stop
+and tell me. Report the doctor result, the before and after counts, and any difference.
 ```
 
 ## What is available today
@@ -89,7 +145,8 @@ their reasons, the items to confirm, the tasks created and where the report was 
 | Linux with Docker Engine | Tested end to end: full lab, laps, gate, triage, and backups. |
 | macOS (Docker Desktop, OrbStack, Colima) | Designed and documented; not run yet. Images are native arm64 except the Sonar scanner client (amd64, emulated). |
 | Windows with WSL2 | Designed and documented; not run yet. There is no native Windows code. |
-| Static analysis | Opengrep (1347 community rules and 33 own), Gitleaks, Trivy, ESLint, and .NET analyzers, with SonarQube for quality. |
+| Static analysis | Opengrep (1347 community rules and 33 own), ESLint, and .NET analyzers, with SonarQube for quality. |
+| Secrets, dependencies, and configuration | Gitleaks and TruffleHog (verified secrets), Trivy and OSV-Scanner, zizmor and Hadolint, and a Syft SBOM. TruffleHog and OSV-Scanner need the network; `LABSEC_OFFLINE=1` skips them. |
 | ZAP (DAST) | Only against a loopback URL declared in `.appsec.yml`; authenticated scans are not implemented. |
 | SonarQube Community | Analyzes the main branch only and has no taint analysis; Opengrep provides its own taint rules to compensate. |
 | Published images | None: everything is built on your machine, because the Opengrep image includes rule packs with restrictive licenses. |
@@ -100,7 +157,8 @@ their reasons, the items to confirm, the tasks created and where the report was 
 - A work copy is scanned: the original repository is never modified and reports are stored outside it.
 - Credentials are generated locally with mode 600 and are never printed, logged, or included in reports.
 - Images, binaries, and rule packs are pinned by digest, commit, or checksum; no third-party code is versioned here.
-- An agent never accepts a risk and never marks a false positive without a verifiable `file:line` reason.
+- An agent never accepts a risk. A false positive needs a justification label, a verifiable `file:line` reason and passing evidence checks; Critical and High wait for a human.
+- A scan by category is never a pass; the gate always runs the full lap.
 - If the lab fails, the gate is BLOCKED; it is never skipped silently.
 
 ```mermaid
@@ -139,7 +197,7 @@ flowchart LR
 | `scripts/` | Initialization, backups, and pull request policy validation. |
 | `systemd/` | Optional backup timer. |
 | `tests/` | Unit tests, rule fixtures, and integration tests against a running lab. |
-| `docs/` | CLI reference, rules, platforms, backups, and architecture. |
+| `docs/` | CLI reference, upgrade guide, rules, platforms, backups, and architecture. |
 | `.github/` | Issues, CI, and repository governance. |
 
 The [documentation guide](docs/README.md) shows where each topic lives. Before contributing, read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md), and the [architecture](docs/architecture.md).
@@ -150,7 +208,7 @@ LabSecurity builds on open work that deserves explicit credit:
 
 - [SonarQube Community Build](https://docs.sonarsource.com/sonarqube-community-build/) and [DefectDojo](https://github.com/DefectDojo/django-DefectDojo) provide quality analysis and the central findings store.
 - [Opengrep](https://github.com/opengrep/opengrep) runs the taint-aware SAST; its community rules come from [opengrep-rules](https://github.com/opengrep/opengrep-rules), [GitLab sast-rules](https://gitlab.com/gitlab-org/security-products/sast-rules), and [Trail of Bits semgrep-rules](https://github.com/trailofbits/semgrep-rules).
-- [Gitleaks](https://github.com/gitleaks/gitleaks), [Trivy](https://github.com/aquasecurity/trivy), and [OWASP ZAP](https://www.zaproxy.org) cover secrets, dependencies and configuration, and dynamic analysis.
+- [Gitleaks](https://github.com/gitleaks/gitleaks), [TruffleHog](https://github.com/trufflesecurity/trufflehog), [Trivy](https://github.com/aquasecurity/trivy), [OSV-Scanner](https://github.com/google/osv-scanner), [zizmor](https://github.com/zizmorcore/zizmor), [Hadolint](https://github.com/hadolint/hadolint), [Syft](https://github.com/anchore/syft), and [OWASP ZAP](https://www.zaproxy.org) cover secrets, dependencies, configuration, the SBOM, and dynamic analysis.
 - [Security Code Scan](https://github.com/security-code-scan/security-code-scan), [Meziantou.Analyzer](https://github.com/meziantou/Meziantou.Analyzer), and [Roslynator](https://github.com/dotnet/roslynator) strengthen C# analysis; [eslint-plugin-security](https://github.com/eslint-community/eslint-plugin-security), [eslint-plugin-no-unsanitized](https://github.com/mozilla/eslint-plugin-no-unsanitized), [typescript-eslint](https://typescript-eslint.io), and [angular-eslint](https://github.com/angular-eslint/angular-eslint) do the same for TypeScript and Angular.
 - [OWASP](https://owasp.org) (Top 10, ASVS, and Cheat Sheets) and [CWE](https://cwe.mitre.org) underpin the own rules, together with public Microsoft and Cloudflare documentation.
 - Docker, Python, uv, PostgreSQL, Valkey, and GitHub Actions make the development and delivery chain possible.

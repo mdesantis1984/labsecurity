@@ -10,11 +10,12 @@ Esta página organiza la documentación por necesidad y hace visible el estado d
 | --- | --- | --- |
 | Conocer el laboratorio e instalarlo | [README principal](../README.md) | Español e inglés |
 | Instalar y usar la skill desde un agente | [Prompts del README](../README.md#probarlo-en-minutos) y [integración con agentes](AGENT-INTEGRATION.md) | Español e inglés; la integración, en inglés |
-| Ejecutar comandos y leer el JSON | [Referencia de la CLI](CLI.md) | Inglés, traducción pendiente |
+| Ejecutar comandos, análisis por categoría y leer el JSON | [Referencia de la CLI](CLI.md) | Inglés, traducción pendiente |
 | Aplicar la compuerta previa a un PR | [Compuerta](GATE.md) | Inglés, traducción pendiente |
-| Clasificar hallazgos y generar tareas | [Triaje](TRIAGE.md) | Inglés, traducción pendiente |
+| Clasificar hallazgos, afirmar falsos positivos con evidencia y generar tareas | [Triaje](TRIAGE.md) | Inglés, traducción pendiente |
 | Conocer reglas, fuentes y licencias | [Reglas](RULES.md) y [avisos de terceros](../THIRD_PARTY_NOTICES.md) | Inglés, traducción pendiente |
 | Elegir sistema operativo y carpeta de datos | [Plataformas](PLATFORMS.md) | Inglés, traducción pendiente |
+| Actualizar una instalación existente sin perder datos | [Actualización](UPGRADING.md) | Inglés, traducción pendiente |
 | Respaldar y restaurar las bases de datos | [Copias de seguridad](BACKUP.md) | Inglés, traducción pendiente |
 | Revisar versiones e imágenes fijadas | [Versiones](VERSIONS.md) | Inglés, traducción pendiente |
 | Entender el análisis de taint de SonarQube | [SonarQube y taint](SONAR-TAINT.md) | Inglés, traducción pendiente |
@@ -22,6 +23,7 @@ Esta página organiza la documentación por necesidad y hace visible el estado d
 | Contribuir y revisar cambios | [Contribución](../CONTRIBUTING.md) y [gobierno](governance.md) | Inglés, traducción pendiente |
 | Reportar una vulnerabilidad | [Política de seguridad](../SECURITY.md) | Inglés, traducción pendiente |
 | Consultar la investigación de estándares | [Notas de investigación](research/standards-catalog.md) | Inglés y español |
+| Consultar la investigación sobre análisis por categoría, actualizaciones y falsos positivos | [Fuentes expertas](research/expert-sources.md) | Inglés |
 
 ## Contrato documental
 
@@ -37,6 +39,7 @@ Esta página organiza la documentación por necesidad y hace visible el estado d
 | --- | --- |
 | Entrada de producto con español como idioma principal y espejo inglés | Disponible |
 | Referencia de CLI, compuerta, triaje, reglas, plataformas y copias de seguridad | Disponible, en inglés |
+| Guía de actualización para instalaciones existentes e informe de fuentes expertas | Disponible, en inglés |
 | Arquitectura y gobierno del repositorio | Disponible, en inglés |
 | Validación automática de enlaces relativos en CI | Disponible |
 | Traducción al español de la referencia técnica | Pendiente |

@@ -5,12 +5,17 @@ Errors are `{"schema": "labsec.error/v1", "error": "...", "exit_code": N}` with 
 
 | Command | Purpose | Schema | Exit |
 | --- | --- | --- | --- |
-| `bin/scan <path> [--json] [--branch X]` | full lap | `labsec.summary/v1` | 0 ok, 1 usage, 2 blocking, 3 lab/tool failure |
+| `bin/scan <path> [--json] [--branch X]` | full lap (12 tools) | `labsec.summary/v1` | 0 ok, 1 usage, 2 blocking, 3 lab/tool failure |
+| `bin/scan <path> --category a,b [--json]` | PARTIAL lap (`partial: true`): its 0 is **not** a pass | `labsec.summary/v1` | same; 1 for an unknown category |
+| `bin/scan --list-categories [--json]` | names, tools, what each covers | `labsec.categories/v1` | 0 |
 | `bin/labsec gate <project> [--branch X] [--json]` | pre-PR gate | `labsec.gate/v1` | 0 PASS, 1 cannot start, 2 findings, 3 lab/tool failure |
 | `bin/labsec findings <project> [--new\|--open\|--blocking] [--severity critical,high] [--untriaged] [--limit N]` | query DefectDojo | `labsec.findings/v1` | 0 |
 | `bin/labsec report <project> [--run latest] [--pr-body] [--out DIR] [--no-save]` | markdown report, saved as `report.json`, `report.md`, `pr-body.md` under `<data root>/reports/<repo>-<hash>/<UTC timestamp>/` (path printed on stderr, `saved_to` in JSON) | `labsec.report/v1` (`markdown` field) | 0 |
-| `bin/labsec mark-fp <id> --reason "<file:line> - why"` | false positive (false_p, inactive, note, tag `labsec-fp`) | `labsec.mark/v1` | 0, 1 invalid reason |
-| `bin/labsec unmark-fp <id>` | revert a LabSecurity FP mark | `labsec.mark/v1` | 0 |
+| `bin/labsec mark-fp <id> --justification <label> --reason "<file:line> - why" [--evidence-url https://...]` | claim a false positive; checked, then `accepted` (closed, tag `labsec-fp`), `proposed` (tags `labsec-fp-proposed`, `labsec-to-confirm`, still blocking) or `rejected` | `labsec.mark/v1` (`outcome`, `checks[]`) | 0 accepted or proposed, 1 invalid or missing label or reason, 2 rejected |
+| `bin/labsec approve-fp <id>` | **HUMAN ONLY** (interactive terminal, typed id). Agents never run it | `labsec.mark/v1` | 0, 1 no terminal or wrong id |
+| `bin/labsec reject-fp <id> --note "why"` | withdraw a proposal; the finding stays open and to confirm | `labsec.mark/v1` | 0, 1 |
+| `bin/labsec fp-review [<project>]` | false positives past the review date and legacy marks | `labsec.fp-review/v1` | 0 |
+| `bin/labsec unmark-fp <id>` | revert a LabSecurity false-positive mark | `labsec.mark/v1` | 0 |
 | `bin/labsec mark <id> --true-positive [--note T]` | tag `labsec-triaged-tp` + note | `labsec.mark/v1` | 0 |
 | `bin/labsec mark <id> --to-confirm` | tag `labsec-to-confirm`, no status change | `labsec.mark/v1` | 0 |
 | `bin/labsec tasks <project> [--out F] [--feature-doc F] [--dry-run]` | ODD tasks (dry run unless `--out`/`--feature-doc`) | `labsec.tasks/v1` | 0 |
@@ -18,6 +23,9 @@ Errors are `{"schema": "labsec.error/v1", "error": "...", "exit_code": N}` with 
 | `bin/labsec verify-closed <project> <id...>` | are these findings mitigated? | `labsec.verify/v1` | 0 all mitigated, 2 otherwise |
 | `bin/scan --doctor [--json]` | lab health | `labsec.doctor/v1` | 0, 3 |
 
-Triage state in `findings`: `untriaged`, `false-positive`, `true-positive` (tag `labsec-triaged-tp`), `to-confirm` (tag `labsec-to-confirm`), `risk-accepted` (set by a human reviewer, read only).
+Labels for `--justification`: `component_not_present`, `vulnerable_code_not_present`, `vulnerable_code_not_in_execute_path`, `vulnerable_code_cannot_be_controlled_by_adversary`*, `inline_mitigations_already_exist`*, `test_only`, `generated_code`, `rule_misfire` (*needs `--evidence-url`). Critical and High are always only `proposed`.
+Environment: `LABSEC_OFFLINE=1` skips TruffleHog and OSV-Scanner and makes every false-positive claim a proposal.
+
+Triage state in `findings`: `untriaged`, `false-positive`, `true-positive` (tag `labsec-triaged-tp`), `to-confirm` (tag `labsec-to-confirm`, also `labsec-fp-proposed`), `risk-accepted` (set by a human reviewer, read only).
 "Already classified" = false positive, risk accepted, or carrying one of the two LabSecurity tags. `--untriaged` hides those.
 Exit codes: 1 usage/invalid input (including unknown product), 2 gate-style negative answer, 3 lab or DefectDojo failure.

@@ -47,7 +47,7 @@ DefectDojo behaviour observed on the live lab: deactivating a finding as a false
 ## Triage workflow for agents
 
 1. True positive: `mark --true-positive`, then `tasks`.
-2. False positive: `mark-fp --justification <label> --reason "<file:line> - why"`. If the answer is "PROPOSED", stop: tell the human to run `labsec approve-fp <id>` (the agent cannot). The report lists every false positive with its reason, justification and review date.
+2. False positive: `mark-fp --justification <label> --reason "<file:line> - why"`. If the answer is "PROPOSED", stop: tell the human to run `labsec approve-fp <id>` in a terminal. The agent never runs `approve-fp` and never retries with another label after a rejection; to withdraw its own proposal it uses `reject-fp --note`. A verified secret or a CVE in the CISA KEV catalog is never settled by the agent. The report lists every false positive with its reason, justification and review date.
 3. Doubt: `mark --to-confirm`; report it as "a confirmar"; do not mark it as FP.
 
 ## False positives: evidence, outcomes and approval

@@ -4,11 +4,11 @@
 
 Laboratorio de seguridad de aplicaciones autoalojado y gratuito: una sola orden analiza cualquier repositorio con herramientas abiertas, centraliza los hallazgos en DefectDojo y deja que un agente de código los convierta en tareas verificables.
 
-[Documentación](docs/README.md) · [Probarlo en minutos](#probarlo-en-minutos) · [Arquitectura](docs/architecture.md) · [English](README.en.md)
+[Documentación](docs/README.md) · [Probarlo en minutos](#probarlo-en-minutos) · [Actualizar](#actualizar-una-instalación-existente) · [Arquitectura](docs/architecture.md) · [English](README.en.md)
 
 [![CI](https://github.com/mdesantis1984/labsecurity/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mdesantis1984/labsecurity/actions/workflows/ci.yml) [![Licencia: Apache 2.0](https://img.shields.io/badge/licencia-Apache--2.0-blue)](LICENSE) ![Docker Compose](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white) ![Puertos](https://img.shields.io/badge/puertos-solo%20127.0.0.1-2e7d32)
 
-![labsec 0.1.0](https://img.shields.io/badge/labsec-0.1.0-455a64) ![Opengrep 2.0.0](https://img.shields.io/badge/Opengrep-2.0.0-455a64) ![SonarQube 26.11 Community](https://img.shields.io/badge/SonarQube-26.11%20Community-455a64) ![DefectDojo 3.5.200](https://img.shields.io/badge/DefectDojo-3.5.200-455a64) ![8 herramientas](https://img.shields.io/badge/herramientas-8-6a1b9a) ![33 reglas propias bloqueantes](https://img.shields.io/badge/reglas%20propias-33%20bloqueantes-6a1b9a) ![ES/EN](https://img.shields.io/badge/idiomas-ES%20%7C%20EN-6a1b9a)
+![labsec 0.1.0](https://img.shields.io/badge/labsec-0.1.0-455a64) ![Opengrep 2.1.0](https://img.shields.io/badge/Opengrep-2.1.0-455a64) ![SonarQube 26.11 Community](https://img.shields.io/badge/SonarQube-26.11%20Community-455a64) ![DefectDojo 3.5.300](https://img.shields.io/badge/DefectDojo-3.5.300-455a64) ![12 herramientas](https://img.shields.io/badge/herramientas-12-6a1b9a) ![33 reglas propias bloqueantes](https://img.shields.io/badge/reglas%20propias-33%20bloqueantes-6a1b9a) ![ES/EN](https://img.shields.io/badge/idiomas-ES%20%7C%20EN-6a1b9a)
 
 ## Un laboratorio local, no otro servicio en la nube
 
@@ -16,10 +16,45 @@ LabSecurity reúne analizadores abiertos, una base central de hallazgos y las re
 
 | Lo que aporta | Por qué importa |
 | --- | --- |
-| Una vuelta completa por proyecto | Opengrep, Gitleaks, Trivy, ESLint, analizadores .NET, SonarQube y ZAP opcional se ejecutan con una orden y responden con resumen corto, JSON estable y código de salida. |
+| Una vuelta completa por proyecto | Doce herramientas se ejecutan con una orden (ver más abajo) y responden con resumen corto, JSON estable y código de salida. Se ejecutan todas o sólo las categorías que elijas. |
 | Hallazgos centralizados | DefectDojo guarda un producto por repositorio, deduplica y cierra lo corregido; lo ya clasificado no se revisa dos veces. |
+| Falsos positivos con evidencia | La afirmación de un agente se contrasta con datos públicos y, en Critical y High, siempre espera a una persona. |
 | Pensado para agentes | La skill y la compuerta previa al PR dan comandos, códigos de salida y reglas de triaje que un agente puede seguir sin leer informes crudos. |
 | Frontera local | Los puertos se publican sólo en `127.0.0.1` y los secretos viven fuera del repositorio con permisos 600. |
+
+## Las doce herramientas y las categorías
+
+| Categoría | Herramientas |
+| --- | --- |
+| `secrets` | Gitleaks, TruffleHog (sólo credenciales que el proveedor verificó) |
+| `sast` | Opengrep, ESLint, analizadores .NET |
+| `quality` | SonarQube |
+| `sca` | Trivy, OSV-Scanner |
+| `iac` | zizmor (GitHub Actions), Hadolint (Dockerfiles); Trivy también informa configuración |
+| `container` | Hallazgos de configuración de Trivy |
+| `dast` | ZAP, sólo contra una URL de bucle local declarada en `.appsec.yml` |
+| `sbom` | Syft (un SBOM CycloneDX guardado en la carpeta de la ejecución) |
+
+Una herramienta sin nada que mirar queda `skipped` con un motivo, nunca `failed`. Las versiones fijadas están en [docs/VERSIONS.md](docs/VERSIONS.md).
+
+```bash
+bin/scan ~/code/mi-proyecto                           # todas las categorías: la vuelta completa
+bin/scan ~/code/mi-proyecto --category secrets,sast   # sólo esas categorías
+bin/scan --list-categories                            # nombres, herramientas y qué cubre cada una
+```
+
+Una ejecución con `--category` es **parcial**: su código de salida 0 no es una aprobación, la salida dice `partial: true`
+y sólo la vuelta completa de `labsec gate` responde PASS antes de un pull request.
+
+## Falsos positivos con evidencia
+
+Marcar un falso positivo es una afirmación, no un veredicto. `labsec mark-fp` exige una de ocho etiquetas de justificación
+al estilo OpenVEX y un motivo `archivo:línea`, y contrasta la afirmación con datos públicos (CISA KEV, FIRST EPSS, OSV y el
+propio DefectDojo). El resultado es *aceptado* (Medium, Low e Info con comprobaciones limpias), *propuesto* (todo Critical
+y High, o cualquier comprobación que no pueda responder) o *rechazado* (una comprobación contradice la afirmación). Una
+propuesta sigue bloqueando hasta que una persona ejecuta `labsec approve-fp <id>` en una terminal; un agente no puede.
+Sólo salen de la máquina identificadores públicos. Detalles en [docs/TRIAGE.md](docs/TRIAGE.md); las fuentes del diseño
+están citadas en [docs/research/expert-sources.md](docs/research/expert-sources.md).
 
 ## Probarlo en minutos
 
@@ -36,7 +71,7 @@ bin/scan --doctor            # todas las comprobaciones deben salir ok
 La primera vez se descargan las imágenes y tarda unos minutos. Para analizar un repositorio:
 
 ```bash
-bin/scan ~/code/mi-proyecto                  # una vuelta completa: resumen y código de salida
+bin/scan ~/code/mi-proyecto                  # una vuelta completa: resumen y código de salida (ver categorías arriba)
 bin/labsec report mi-proyecto                # informe en markdown, guardado en la carpeta de datos
 bin/labsec gate ~/code/mi-proyecto --json    # compuerta previa a un PR
 ```
@@ -52,7 +87,7 @@ Los informes se guardan fuera del repositorio analizado y de LabSecurity, bajo `
 | Windows (WSL2) | La ruta de Linux dentro de la distribución; desde Windows, `\\wsl$\<distro>\home\<usuario>\.local\share\labsecurity` |
 | Cualquiera | `$LABSEC_HOME`, si lo defines |
 
-Para usarlo desde un agente, instala la skill de `skill/labsecurity/` donde el agente lea sus skills y pega uno de los dos prompts siguientes.
+Para usarlo desde un agente, instala la skill de `skill/labsecurity/` donde el agente lea sus skills y pega uno de los prompts siguientes.
 
 ```bash
 mkdir -p ~/.claude/skills && ln -s "$PWD/skill/labsecurity" ~/.claude/skills/labsecurity   # Claude Code
@@ -76,11 +111,34 @@ carpeta de skills y de la carpeta de datos de LabSecurity. Informa el resultado 
 
 ```text
 Analiza este repositorio con LabSecurity y convierte los hallazgos en tareas. Usa la skill labsecurity: ejecuta
-`labsec gate` sobre este repositorio, clasifica cada hallazgo bloqueante contra el código real (verdadero positivo,
-falso positivo con un motivo archivo:línea, o "a confirmar" si hay dudas), nunca aceptes un riesgo y escribe las tareas
+`labsec gate` sobre este repositorio, clasifica cada hallazgo bloqueante contra el código real (verdadero positivo; falso positivo con una etiqueta
+--justification y un motivo archivo:línea, sabiendo que Critical y High sólo quedan como propuestas que yo apruebo con
+`labsec approve-fp`; o "a confirmar" si hay dudas), nunca aceptes un riesgo y escribe las tareas
 de los verdaderos positivos con `labsec tasks` en el archivo markdown que yo indique. Informa el veredicto, la cantidad
 de hallazgos bloqueantes, los falsos positivos con sus motivos, los puntos a confirmar, las tareas creadas y dónde se
 guardó el informe.
+```
+
+## Actualizar una instalación existente
+
+¿Ya usas LabSecurity y tienes hallazgos que importan? Sigue [docs/UPGRADING.md](docs/UPGRADING.md) (en inglés). Conserva tus
+datos de DefectDojo y SonarQube, tus marcas de falso positivo, tu carpeta de configuración y tus informes, y suma las
+herramientas, categorías y comprobaciones de evidencia nuevas. Empieza con una copia de seguridad. O pega este prompt en
+tu agente:
+
+**Prompt 3: actualizar esta instalación de LabSecurity sin perder nada**
+
+```text
+Actualiza mi instalación existente de LabSecurity a la última versión sin perder nada. Encuentra el clon (pregúntame si
+no puedes) y sigue paso a paso docs/UPGRADING.md de ese clon. Primero comprueba el espacio libre en disco, anota el commit
+actual y la cantidad de hallazgos abiertos y bloqueantes de cada proyecto, ejecuta scripts/backup.sh y confirma que
+existe una carpeta de copia nueva. Sólo entonces ejecuta git pull, `docker compose --profile tools pull --ignore-buildable`,
+`docker compose --profile tools build`, `docker compose up -d --wait`, los comandos REINDEX de PostgreSQL de esa guía y
+`bin/scan --doctor`. Después compara los conteos con los que anotaste. Actualiza tu copia de la skill y las instrucciones
+de la compuerta desde docs/AGENT-INTEGRATION.md. No muestres credenciales, no toques la carpeta de configuración ni .env,
+y nunca detengas el laboratorio, borres volúmenes, descartes cambios locales ni hagas push. Si un paso falla o la copia
+de seguridad se omitió, detente y avísame. Informa el resultado del doctor, los conteos antes y después, y cualquier
+diferencia.
 ```
 
 ## Qué está disponible hoy
@@ -90,7 +148,8 @@ guardó el informe.
 | Linux con Docker Engine | Probado de extremo a extremo: laboratorio completo, vueltas, compuerta, triaje y copias de seguridad. |
 | macOS (Docker Desktop, OrbStack, Colima) | Diseñado y documentado; todavía no se ha ejecutado. Las imágenes son arm64 nativas salvo el cliente del escáner de Sonar (amd64 emulado). |
 | Windows con WSL2 | Diseñado y documentado; todavía no se ha ejecutado. No existe código nativo de Windows. |
-| Análisis estático | Opengrep (1347 reglas comunitarias y 33 propias), Gitleaks, Trivy, ESLint y analizadores .NET, con SonarQube para calidad. |
+| Análisis estático | Opengrep (1347 reglas comunitarias y 33 propias), ESLint y analizadores .NET, con SonarQube para calidad. |
+| Secretos, dependencias y configuración | Gitleaks y TruffleHog (secretos verificados), Trivy y OSV-Scanner, zizmor y Hadolint, y un SBOM de Syft. TruffleHog y OSV-Scanner necesitan red; `LABSEC_OFFLINE=1` las omite. |
 | ZAP (DAST) | Sólo contra una URL de bucle local declarada en `.appsec.yml`; los análisis autenticados no están implementados. |
 | SonarQube Community | Sólo analiza la rama principal y no incluye análisis de taint; Opengrep aporta taint propio como compensación. |
 | Imágenes publicadas | Ninguna: todo se construye en tu máquina, porque la imagen de Opengrep incluye paquetes de reglas con licencias restrictivas. |
@@ -101,7 +160,8 @@ guardó el informe.
 - Se analiza una copia de trabajo: el repositorio original nunca se modifica y los informes se guardan fuera de él.
 - Las credenciales se generan en local con permisos 600 y no se imprimen, registran ni incluyen en informes.
 - Imágenes, binarios y paquetes de reglas se fijan por digest, commit o suma de verificación; ningún código de terceros se versiona aquí.
-- Un agente nunca acepta un riesgo ni marca un falso positivo sin un motivo verificable `archivo:línea`.
+- Un agente nunca acepta un riesgo. Un falso positivo exige etiqueta de justificación, un motivo verificable `archivo:línea` y comprobaciones de evidencia superadas; Critical y High esperan a una persona.
+- Un análisis por categorías nunca es una aprobación; la compuerta siempre ejecuta la vuelta completa.
 - Si el laboratorio falla, la compuerta queda BLOQUEADA; nunca se omite en silencio.
 
 ```mermaid
@@ -140,7 +200,7 @@ flowchart LR
 | `scripts/` | Inicialización, copias de seguridad y validación de políticas de PR. |
 | `systemd/` | Temporizador opcional de copias de seguridad. |
 | `tests/` | Pruebas unitarias, fixtures de reglas y pruebas de integración con el laboratorio activo. |
-| `docs/` | Referencia de la CLI, reglas, plataformas, copias de seguridad y arquitectura. |
+| `docs/` | Referencia de la CLI, guía de actualización, reglas, plataformas, copias de seguridad y arquitectura. |
 | `.github/` | Issues, CI y gobierno del repositorio. |
 
 La [guía de documentación](docs/README.md) indica dónde está cada tema. Antes de contribuir, consulta [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md) y la [arquitectura](docs/architecture.md).
@@ -151,7 +211,7 @@ LabSecurity se construye sobre trabajo abierto que merece crédito explícito:
 
 - [SonarQube Community Build](https://docs.sonarsource.com/sonarqube-community-build/) y [DefectDojo](https://github.com/DefectDojo/django-DefectDojo) aportan el análisis de calidad y la centralización de hallazgos.
 - [Opengrep](https://github.com/opengrep/opengrep) ejecuta el análisis SAST con taint; sus reglas comunitarias vienen de [opengrep-rules](https://github.com/opengrep/opengrep-rules), [GitLab sast-rules](https://gitlab.com/gitlab-org/security-products/sast-rules) y [Trail of Bits semgrep-rules](https://github.com/trailofbits/semgrep-rules).
-- [Gitleaks](https://github.com/gitleaks/gitleaks), [Trivy](https://github.com/aquasecurity/trivy) y [OWASP ZAP](https://www.zaproxy.org) cubren secretos, dependencias y configuración, y análisis dinámico.
+- [Gitleaks](https://github.com/gitleaks/gitleaks), [TruffleHog](https://github.com/trufflesecurity/trufflehog), [Trivy](https://github.com/aquasecurity/trivy), [OSV-Scanner](https://github.com/google/osv-scanner), [zizmor](https://github.com/zizmorcore/zizmor), [Hadolint](https://github.com/hadolint/hadolint), [Syft](https://github.com/anchore/syft) y [OWASP ZAP](https://www.zaproxy.org) cubren secretos, dependencias, configuración, el SBOM y el análisis dinámico.
 - [Security Code Scan](https://github.com/security-code-scan/security-code-scan), [Meziantou.Analyzer](https://github.com/meziantou/Meziantou.Analyzer) y [Roslynator](https://github.com/dotnet/roslynator) refuerzan el análisis de C#; [eslint-plugin-security](https://github.com/eslint-community/eslint-plugin-security), [eslint-plugin-no-unsanitized](https://github.com/mozilla/eslint-plugin-no-unsanitized), [typescript-eslint](https://typescript-eslint.io) y [angular-eslint](https://github.com/angular-eslint/angular-eslint) hacen lo propio con TypeScript y Angular.
 - [OWASP](https://owasp.org) (Top 10, ASVS y Cheat Sheets) y [CWE](https://cwe.mitre.org) sustentan las reglas propias junto con la documentación pública de Microsoft y Cloudflare.
 - Docker, Python, uv, PostgreSQL, Valkey y GitHub Actions hacen posible la cadena de desarrollo y entrega.

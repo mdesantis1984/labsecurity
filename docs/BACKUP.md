@@ -8,7 +8,11 @@
 | DefectDojo database (findings, history, false positives, accepted risks) | `pg_dump -Fc` inside `dd-db` | `defectdojo.dump` |
 | DefectDojo media (uploaded files) | `tar` of the `labsecurity_dd_media` volume | `defectdojo-media.tgz` |
 
-Not backed up (rebuilt automatically): SonarQube Elasticsearch indexes (`sonar_data`), Valkey, scanner caches.
+Not backed up (rebuilt automatically): SonarQube Elasticsearch indexes (`sonar_data`), Valkey, scanner caches, and the
+false-positive evidence cache `<data root>/evidence/` (public KEV, EPSS and OSV answers; it is disposable and refilled on demand).
+The SBOM that Syft writes into each run folder (`<data root>/runs/`) is not part of the backup either.
+
+Before upgrading an existing install, take a backup and follow [UPGRADING.md](UPGRADING.md); its rollback uses the restore steps below.
 
 Destination: `<data root>/backups/<UTC timestamp>/` (directory mode 700, files 600), with a `SHA256SUMS` file. The data root
 is `${XDG_DATA_HOME:-~/.local/share}/labsecurity` on Linux and WSL2, `~/Library/Application Support/LabSecurity` on macOS,
