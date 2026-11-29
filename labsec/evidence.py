@@ -14,6 +14,7 @@ and `LABSEC_OFFLINE=1` makes every network check `unavailable`. The HTTP client 
 
 from __future__ import annotations
 
+import html
 import ipaddress
 import json
 import os
@@ -21,8 +22,10 @@ import re
 import socket
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -64,6 +67,14 @@ MAX_ALIASES = 3
 MAX_BYTES = 16 * 1024 * 1024
 MAX_REDIRECTS = 3
 MAX_URL = 500
+# D7: Critical/High auto-acceptance sources
+MAX_SOURCES = 5
+MIN_DOMAINS = 2
+MIN_QUOTE = 20
+MAX_QUOTE = 400
+MAX_SOURCE_BYTES = 4 * 1024 * 1024
+SOURCE_DEADLINE = 30.0  # seconds to read one page, whatever the per-chunk timeout says
+TEXT_TYPES = ("text/", "application/xhtml+xml", "application/xml", "application/json")
 
 CVE_ID = re.compile(r"^CVE-\d{4}-\d{4,}$")
 _ID_IN_TEXT = re.compile(r"(?<![\w-])(CVE-\d{4}-\d{4,}|GHSA(?:-[2-9cfghjmpqrvwx]{4}){3})(?![\w-])", re.IGNORECASE)
@@ -80,12 +91,8 @@ def validate_justification(label: str | None) -> str:
     raise UsageError(f"unknown --justification {label!r}: use one of {listing} (OpenVEX: {OPENVEX_URL})")
 
 
-def validate_evidence_url(url: str | None, label: str) -> str | None:
-    text = (url or "").strip()
-    if not text:
-        if label in EVIDENCE_REQUIRED:
-            raise UsageError(f"--justification {label} claims a mitigation or adversary control: --evidence-url https://... is required")
-        return None
+def _plain_https(text: str, option: str) -> str:
+    """The URL when it is a plain https URL (a host, no credentials, no whitespace, up to 500 characters); else a usage error."""
     try:
         parts = urlsplit(text)
         host = parts.hostname
@@ -93,8 +100,158 @@ def validate_evidence_url(url: str | None, label: str) -> str | None:
     except ValueError:
         host, username, parts = None, None, None
     if parts is None or parts.scheme != "https" or not host or username is not None or parts.password or re.search(r"\s", text) or len(text) > MAX_URL:
-        raise UsageError("--evidence-url must be a plain https URL (https://host/path, no credentials, up to 500 characters)")
+        raise UsageError(f"{option} must be a plain https URL (https://host/path, no credentials, up to 500 characters)")
     return text
+
+
+def validate_evidence_url(url: str | None, label: str, has_sources: bool = False) -> str | None:
+    text = (url or "").strip()
+    if not text:
+        if label in EVIDENCE_REQUIRED and not has_sources:
+            raise UsageError(
+                f"--justification {label} claims a mitigation or adversary control: --evidence-url https://... "
+                "or a --source/--quote pair is required"
+            )
+        return None
+    return _plain_https(text, "--evidence-url")
+
+
+# ----------------------------------------------------------------------------- D7 sources: domains, pairs, quotes
+# Public suffixes with more than one label under a country code. Without a full public-suffix list the registrable
+# domain is the last two labels (always the same or coarser than the real one, so two sources are never counted as
+# independent by mistake); these are the common exceptions where two labels would lump every site of a country together.
+MULTI_LABEL_SUFFIXES = frozenset(
+    "co.uk org.uk ac.uk gov.uk ltd.uk plc.uk me.uk net.uk sch.uk com.au net.au org.au edu.au gov.au co.nz org.nz net.nz ac.nz govt.nz "
+    "co.jp ne.jp or.jp ac.jp go.jp co.kr or.kr go.kr co.in net.in org.in ac.in gov.in edu.in com.br net.br org.br gov.br edu.br "
+    "com.ar org.ar net.ar gob.ar edu.ar com.mx org.mx gob.mx edu.mx com.cn net.cn org.cn gov.cn edu.cn com.hk org.hk com.tw org.tw "
+    "com.sg org.sg edu.sg gov.sg com.tr org.tr gov.tr edu.tr co.za org.za gov.za ac.za com.co org.co com.pe com.ve com.uy co.il org.il ac.il gov.il".split()
+)
+# Platforms where anyone can publish a page: a page there proves nothing about who wrote it. Never an official source.
+USER_CONTENT_HOSTS = frozenset(
+    "github.io gitlab.io pages.dev workers.dev netlify.app vercel.app herokuapp.com blogspot.com wordpress.com medium.com notion.site "
+    "web.app firebaseapp.com readthedocs.io githubusercontent.com gist.github.com pastebin.com hashnode.dev dev.to substack.com "
+    "wixsite.com weebly.com glitch.me repl.co".split()
+)
+_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def registrable_domain(host: str | None) -> str | None:
+    """The domain a site is registered under (python.org for docs.python.org), or None when `host` is not a public host name.
+
+    Conservative on purpose: the last two labels, or three under a known multi-label suffix (bbc.co.uk). Two hosts of the
+    same registrable domain count as one source. Where this errs it lumps unrelated sites together (a.github.io and
+    b.github.io are both github.io), which can only make a claim need a human, never accept one by mistake.
+    """
+    text = (host or "").strip().lower().rstrip(".")
+    if not text:
+        return None
+    try:
+        text = text.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+    labels = text.split(".")
+    if len(labels) < 2 or not all(_LABEL.match(label) for label in labels) or labels[-1].isdigit():
+        return None
+    if ".".join(labels[-2:]) in MULTI_LABEL_SUFFIXES and len(labels) >= 3:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def user_content_host(host: str | None) -> bool:
+    """True for a hosting platform where anyone can publish (github.io, pages.dev, medium.com, ...)."""
+    text = (host or "").strip().lower().rstrip(".")
+    return any(text == suffix or text.endswith("." + suffix) for suffix in USER_CONTENT_HOSTS)
+
+
+def pair_sources(urls: Sequence[str] | None, quotes: Sequence[str] | None) -> list[tuple[str, str]]:
+    """`--source` and `--quote` come in pairs: the i-th quote is the text expected at the i-th source."""
+    urls, quotes = list(urls or []), list(quotes or [])
+    if len(urls) != len(quotes):
+        raise UsageError(
+            f"--source and --quote come in pairs (the i-th --quote is the text expected at the i-th --source): got {len(urls)} --source and {len(quotes)} --quote"
+        )
+    return list(zip(urls, quotes))
+
+
+def validate_sources(sources) -> list[tuple[str, str]]:
+    """Check every (url, quote) pair before anything is fetched or written; returns the cleaned pairs."""
+    pairs = list(sources or [])
+    if len(pairs) > MAX_SOURCES:
+        raise UsageError(f"give at most {MAX_SOURCES} --source/--quote pairs (two sources on different domains are enough)")
+    cleaned = []
+    for url, quote in pairs:
+        link = _plain_https((url or "").strip(), "--source")
+        if registrable_domain(urlsplit(link).hostname) is None:
+            raise UsageError("--source must use a public host name (a domain such as docs.python.org), not an IP address or a local name")
+        text = " ".join((quote or "").split())
+        if len(text) < MIN_QUOTE:
+            raise UsageError(f"--quote must be the exact sentence of the page, at least {MIN_QUOTE} characters (got {len(text)})")
+        if len(text) > MAX_QUOTE:
+            raise UsageError(f"--quote must be at most {MAX_QUOTE} characters (got {len(text)}): quote the one sentence that backs the claim")
+        cleaned.append((link, text))
+    return cleaned
+
+
+_DROP_BLOCKS = re.compile(r"<(script|style|noscript|template)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_COMMENTS = re.compile(r"<!--.*?-->", re.DOTALL)
+_TAGS = re.compile(r"<[^>]*>")
+_TYPOGRAPHY = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-"})
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"))
+
+
+def _fold(text: str) -> str:
+    """Whitespace, HTML entities, case and typographic quotes/dashes normalized, so only the words have to match."""
+    text = unicodedata.normalize("NFKC", html.unescape(text)).translate(_TYPOGRAPHY).translate(_INVISIBLE)
+    return " ".join(text.casefold().split())
+
+
+def page_texts(markup: str) -> tuple[str, str]:
+    """The visible text of a page, normalized, in two readings: tags replaced by a space and tags removed (`<a>x</a>,`)."""
+    body = _DROP_BLOCKS.sub(" ", _COMMENTS.sub(" ", markup))
+    return _fold(_TAGS.sub(" ", body)), _fold(_TAGS.sub("", body))
+
+
+def quote_in_page(quote: str, markup: str) -> bool:
+    wanted = _fold(quote)
+    return bool(wanted) and any(wanted in text for text in page_texts(markup))
+
+
+@dataclass(frozen=True)
+class SourceResult:
+    """What fetching one `--source` showed: `status` is verified | quote_missing | http_error | unreachable | refused | redirected |
+    unreadable | unavailable (offline)."""
+
+    url: str
+    domain: str
+    quote: str
+    status: str
+    http_status: int | None = None
+    detail: str = ""
+
+    @property
+    def verified(self) -> bool:
+        return self.status == "verified"
+
+    def as_dict(self) -> dict:
+        return {"url": self.url, "domain": self.domain, "quote": self.quote, "status": self.status, "http_status": self.http_status, "detail": self.detail}
+
+    def line(self) -> str:
+        http = f" (HTTP {self.http_status})" if self.http_status else ""
+        extra = "" if self.verified else f": {self.detail}"
+        return f"{self.url} ({self.domain}) {self.status}{http}{extra}"
+
+
+def assess_sources(results: Sequence[SourceResult]) -> tuple[bool, str]:
+    """(enough, detail): every supplied source verified and at least MIN_DOMAINS distinct registrable domains among them."""
+    if not results:
+        return False, f"needs at least {MIN_DOMAINS} --source/--quote pairs verified on different domains (none given)"
+    failing = [r for r in results if not r.verified]
+    if failing:
+        return False, "source check failed: " + "; ".join(f"{r.url} {r.status}: {r.detail}" for r in failing)
+    domains = sorted({r.domain for r in results})
+    if len(domains) < MIN_DOMAINS:
+        return False, f"only {len(domains)} distinct domain(s) ({', '.join(domains)}): needs at least {MIN_DOMAINS} sources on different domains"
+    return True, f"{len(results)} sources verified on {len(domains)} distinct domains ({', '.join(domains)})"
 
 
 def finding_ids(finding: dict) -> list[str]:
@@ -139,14 +296,17 @@ class Decision:
     reasons: tuple[str, ...]
 
 
-def decide(severity: str | None, checks) -> Decision:
-    """rejected when any check contradicts the claim; proposed for Critical/High or any check a human must settle."""
+def decide(severity: str | None, checks, sources: Sequence[SourceResult] | None = None) -> Decision:
+    """rejected when any check contradicts the claim. Otherwise accepted only when every check is clean and, for Critical/High,
+    the sources hold: every supplied source verified, on at least two distinct registrable domains. Anything else is proposed."""
     rejected = [f"{c.name}: {c.detail}" for c in checks if c.status == "rejected"]
     if rejected:
         return Decision("rejected", tuple(rejected))
     reasons = []
     if severity in ("Critical", "High"):
-        reasons.append(f"severity {severity}: a human approves every Critical/High false positive")
+        enough, detail = assess_sources(sources or [])
+        if not enough:
+            reasons.append(f"severity {severity}: {detail}; or a human approves it")
     reasons += [f"{c.name}={c.status}" for c in checks if c.status in ("needs_human", "unavailable")]
     return Decision("proposed" if reasons else "accepted", tuple(reasons))
 
@@ -165,6 +325,8 @@ class Response:
     status: int
     payload: object = None
     location: str | None = None
+    text: str | None = None  # the decoded body of a page read with `want_text` (None: not read, not text or not a 2xx answer)
+    url: str | None = None  # the address that finally answered, after redirects
 
 
 def _assert_public(host: str) -> None:
@@ -231,7 +393,27 @@ class RequestsHttp:
         except (ValueError, UnicodeDecodeError):
             return None
 
-    def request(self, method, url, *, json_body=None, want_json=True, follow_redirects=True, public_only=False) -> Response:
+    @staticmethod
+    def _read_text(response) -> str | None:
+        """The body as text when it is a text page within the size cap and the deadline; None for any other content type."""
+        kind = str(response.headers.get("Content-Type") or "text/plain").split(";", 1)[0].strip().lower()
+        if not kind.startswith(TEXT_TYPES):
+            return None
+        charset = re.search(r"charset=([\w.-]+)", str(response.headers.get("Content-Type") or ""), re.IGNORECASE)
+        deadline = time.monotonic() + SOURCE_DEADLINE
+        body = b""
+        for chunk in response.iter_content(65536):
+            body += chunk
+            if len(body) > MAX_SOURCE_BYTES:
+                raise HttpError("the page is larger than the allowed size")
+            if time.monotonic() > deadline:
+                raise HttpError("the page took too long to download")
+        try:
+            return body.decode(charset.group(1) if charset else "utf-8", errors="replace")
+        except LookupError:
+            return body.decode("utf-8", errors="replace")
+
+    def request(self, method, url, *, json_body=None, want_json=True, want_text=False, follow_redirects=True, public_only=False) -> Response:
         current = url
         for _ in range(MAX_REDIRECTS + 1):
             parts = urlsplit(current)
@@ -246,11 +428,12 @@ class RequestsHttp:
                     current = urljoin(current, location)
                     continue
                 payload = None
-                if want_json and method != "HEAD":
+                if want_json and method != "HEAD" and not want_text:
                     payload = self._read_json(response)
                     if payload is None and response.status_code < 400:
                         raise HttpError("the answer is not valid JSON")
-                return Response(response.status_code, payload, location)
+                text = self._read_text(response) if want_text and method != "HEAD" and 200 <= response.status_code < 300 else None
+                return Response(response.status_code, payload, location, text, current)
             finally:
                 response.close()
         raise HttpError("too many redirects")
@@ -500,6 +683,35 @@ class Evidence:
             self._trufflehog(dojo, finding),
             self._evidence_url(evidence_url),
         ]
+
+    # -- D7 sources: the pages the agent cites
+    def check_sources(self, sources: Sequence[tuple[str, str]]) -> list[SourceResult]:
+        """Fetch each (url, quote) over https and say whether the page answers 2xx and contains the quote. Only the URL is sent."""
+        return [self._source(url, quote) for url, quote in sources]
+
+    def _source(self, url: str, quote: str) -> SourceResult:
+        host = urlsplit(url).hostname
+        domain = registrable_domain(host) or str(host)
+        if user_content_host(host):
+            return SourceResult(url, domain, quote, "refused", None, f"{host} is a hosting platform where anyone can publish: not an official source")
+        if self.offline:
+            return SourceResult(url, domain, quote, "unavailable", None, "offline (LABSEC_OFFLINE=1): the source was not fetched")
+        try:
+            response = self.http.request("GET", url, want_json=False, want_text=True, public_only=True)
+        except HttpRefused as exc:
+            return SourceResult(url, domain, quote, "refused", None, str(exc))
+        except HttpError as exc:
+            return SourceResult(url, domain, quote, "unreachable", None, str(exc))
+        if not 200 <= response.status < 300:
+            return SourceResult(url, domain, quote, "http_error", response.status, f"the source answers HTTP {response.status}")
+        final = registrable_domain(urlsplit(response.url).hostname) if response.url else domain
+        if final != domain:
+            return SourceResult(url, domain, quote, "redirected", response.status, f"redirected to another domain ({final}): that is not the cited source")
+        if response.text is None:
+            return SourceResult(url, domain, quote, "unreadable", response.status, "the answer is not a text page within the size limit")
+        if not quote_in_page(quote, response.text):
+            return SourceResult(url, domain, quote, "quote_missing", response.status, "the page does not contain the quoted text")
+        return SourceResult(url, domain, quote, "verified", response.status, "the quote is on the page")
 
     # -- CISA KEV
     def _kev(self, cves: list[str]) -> Check:

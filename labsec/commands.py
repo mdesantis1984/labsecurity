@@ -29,8 +29,9 @@ examples:
   labsec report my-app                              markdown report for the conversation; also saved under the data root
   labsec report my-app --pr-body                    counts and links for a PR description
   labsec mark-fp 123 --justification rule_misfire --reason "Api/Repo.cs:42 - the value is a compile-time constant"
+  labsec mark-fp 123 --justification rule_misfire --reason "..." --source https://docs.python.org/... --quote "exact text" --source https://docs.docker.com/... --quote "exact text"
   labsec approve-fp 123                             a HUMAN, in a terminal: turns a proposed false positive into one
-  labsec fp-review my-app                           false positives past their review date and legacy marks
+  labsec fp-review my-app                           past review date, legacy marks, auto-accepted Critical/High
   labsec mark 124 --true-positive                   confirmed against the real code
   labsec tasks my-app --out my-app/odd/tasks/security-findings.md
   labsec verify-closed my-app 124 125               after a re-run: which ones are mitigated?
@@ -85,8 +86,16 @@ def build_parser() -> argparse.ArgumentParser:
                    + f" (OpenVEX: {evidence.OPENVEX_URL})")
     p.add_argument("--reason", required=True, help='"<file:line> - why it is not exploitable"')
     p.add_argument("--evidence-url", metavar="URL",
-                   help="https document backing the claim; required for "
-                        + " and ".join(sorted(evidence.EVIDENCE_REQUIRED)))
+                   help="https document backing the claim (must answer); required for "
+                        + " and ".join(sorted(evidence.EVIDENCE_REQUIRED)) + " unless a --source/--quote pair is given")
+    p.add_argument("--source", action="append", metavar="URL",
+                   help="https page of an official source that backs the claim; repeat it, each followed by its --quote. "
+                        "A Critical/High false positive is accepted without a human only with at least 2 sources on "
+                        "different registrable domains (docs.python.org and docs.docker.com, not docs.python.org and "
+                        "peps.python.org), each fetched with a 2xx answer and containing its quote, and clean automatic checks")
+    p.add_argument("--quote", action="append", metavar="TEXT",
+                   help="the exact sentence (20 to 400 characters) the page of the matching --source contains; tags, "
+                        "entities, case and spacing are ignored when it is looked up")
 
     p = add("approve-fp", "HUMAN ONLY: approve a proposed false positive (needs an interactive terminal)", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
@@ -95,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id", type=int, help="DefectDojo finding id")
     p.add_argument("--note", required=True, help="why the proposal is withdrawn")
 
-    p = add("fp-review", "false positives past their review date and legacy marks with no evidence (labsec.fp-review/v1)", project=False)
+    p = add("fp-review", "false positives past their review date, legacy marks with no evidence and the auto-accepted Critical/High ones to audit (labsec.fp-review/v1)", project=False)
     p.add_argument("project", nargs="?", help="project directory or product slug (default: every product)")
 
     p = add("unmark-fp", "revert a false-positive mark made by LabSecurity", project=False)
@@ -273,7 +282,8 @@ def _run(args, as_json: bool) -> int:
     if command in ("mark-fp", "unmark-fp", "mark", "reject-fp"):
         if command == "mark-fp":
             result = triage.mark_false_positive(
-                dojo, args.id, args.reason, justification=args.justification, evidence_url=args.evidence_url, runner=make_evidence()
+                dojo, args.id, args.reason, justification=args.justification, evidence_url=args.evidence_url,
+                sources=evidence.pair_sources(args.source, args.quote), runner=make_evidence(),
             )
             if result["outcome"] == "rejected":
                 if as_json:

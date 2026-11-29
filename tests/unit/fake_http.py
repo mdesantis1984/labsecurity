@@ -13,7 +13,7 @@ class FakeHttp:
         self.routes = dict(routes or {})
         self.requests: list[tuple[str, str, object]] = []
 
-    def request(self, method, url, *, json_body=None, want_json=True, follow_redirects=True, public_only=False):
+    def request(self, method, url, *, json_body=None, want_json=True, want_text=False, follow_redirects=True, public_only=False):
         self.requests.append((method, url, json_body))
         route = self.routes.get((method, url))
         if route is None:
