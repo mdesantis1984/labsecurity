@@ -374,6 +374,7 @@ def test_approve_fp_shows_the_proposal_to_the_human_before_asking(proposed, caps
 
 def test_approve_fp_uses_the_os_user_when_no_actor_is_set(proposed, capsys, monkeypatch):
     monkeypatch.setattr("getpass.getuser", lambda: "osuser")
+    monkeypatch.setattr(triage, "os_user", lambda: "osuser")
     as_human(monkeypatch, "2")
     run(capsys, "approve-fp", "2")
     assert f"approved by osuser on {TODAY}" in proposed.notes_store[2][-1]["entry"]
@@ -414,6 +415,7 @@ def test_the_terminal_answer_refuses_when_the_device_cannot_be_opened(tmp_path):
 
 def test_the_approval_note_records_the_os_user_besides_the_actor(proposed, capsys, monkeypatch):
     monkeypatch.setattr("getpass.getuser", lambda: "osuser")
+    monkeypatch.setattr(triage, "os_user", lambda: "osuser")
     monkeypatch.setenv("LABSEC_ACTOR", "reviewer")
     as_human(monkeypatch, "2")
     assert run(capsys, "approve-fp", "2")[0] == 0
@@ -626,3 +628,13 @@ def test_the_help_and_examples_describe_the_new_options(capsys):
         cli.main(["mark-fp", "--help"])
     text = capsys.readouterr().out
     assert "--justification" in text and "--evidence-url" in text and "rule_misfire" in text
+
+
+def test_os_user_reads_the_account_not_spoofable_environment_variables(monkeypatch):
+    import os
+    import pwd
+
+    monkeypatch.setattr("getpass.getuser", lambda: "spoof")
+    for var in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+        monkeypatch.setenv(var, "spoof")
+    assert triage.os_user() == pwd.getpwuid(os.getuid()).pw_name

@@ -59,7 +59,8 @@ Marcar un falso positivo es una afirmación, no un veredicto. `labsec mark-fp` e
 al estilo OpenVEX y un motivo `archivo:línea`, y contrasta la afirmación con datos públicos (CISA KEV, FIRST EPSS, OSV y el
 propio DefectDojo). El resultado es *aceptado* (Medium, Low e Info con comprobaciones limpias), *propuesto* (todo Critical
 y High, o cualquier comprobación que no pueda responder) o *rechazado* (una comprobación contradice la afirmación). Una
-propuesta sigue bloqueando hasta que una persona ejecuta `labsec approve-fp <id>` en una terminal; un agente no puede.
+propuesta sigue bloqueando hasta que una persona ejecuta `labsec approve-fp <id>` en una terminal. Es una barrera contra la aprobación accidental o desde un script, no una frontera de seguridad: un
+programa que abra su propia terminal puede pasarla; por eso la nota de aprobación registra la cuenta del sistema operativo.
 De `mark-fp` sólo salen identificadores públicos (ver la lista de lo que sale de la máquina, arriba). Detalles en [docs/TRIAGE.md](docs/TRIAGE.md); las fuentes del diseño
 están citadas en [docs/research/expert-sources.md](docs/research/expert-sources.md).
 

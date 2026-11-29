@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import getpass
 import os
+import pwd
 import re
 from datetime import timedelta
 from datetime import datetime, timezone
@@ -287,9 +288,12 @@ def approver() -> str:
 
 
 def os_user() -> str:
-    """The operating-system account that ran the command; recorded next to the self-declared `LABSEC_ACTOR`."""
+    """The operating-system account that ran the command; recorded next to the self-declared `LABSEC_ACTOR`.
+
+    Read from the passwd entry of the real uid, not `getpass.getuser()`, which trusts LOGNAME/USER first.
+    """
     try:
-        name = getpass.getuser()
+        name = pwd.getpwuid(os.getuid()).pw_name
     except Exception:  # noqa: BLE001 - no passwd entry: say so instead of failing the approval
         name = "unknown"
     return " ".join(name.split())[:60]

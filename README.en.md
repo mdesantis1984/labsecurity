@@ -59,7 +59,8 @@ Marking a false positive is a claim, not a verdict. `labsec mark-fp` needs one o
 and a `file:line` reason, then checks the claim against public data (CISA KEV, FIRST EPSS, OSV, and DefectDojo itself). The
 result is *accepted* (Medium, Low and Info with clean checks), *proposed* (every Critical and High, or any check that
 cannot answer) or *rejected* (a check contradicts the claim). A proposal keeps blocking until a person runs
-`labsec approve-fp <id>` in a terminal; an agent cannot. From `mark-fp` only public identifiers leave the machine (see the list of what leaves it, above). Details in
+`labsec approve-fp <id>` in a terminal. It is a guardrail against accidental or scripted approval, not a security boundary: a program that
+opens its own terminal can pass it, which is why the approval note records the operating-system account. From `mark-fp` only public identifiers leave the machine (see the list of what leaves it, above). Details in
 [docs/TRIAGE.md](docs/TRIAGE.md); the sources behind the design are quoted in
 [docs/research/expert-sources.md](docs/research/expert-sources.md).
 
@@ -227,4 +228,4 @@ LabSecurity is not affiliated with or endorsed by any of these projects, and the
 
 ## Contribute
 
-Contributions are welcome when they preserve local-only operation, the safety of the scanned repository, and executable evidence. Start with an [issue](https://github.com/mdesantis1984/labsecurity/issues) and follow [`CONTRIBUTING.md`](CONTRIBUTING.md). LabSecurity is distributed under the [Apache 2.0](LICENSE) license.
+Contributions are welcome when they preserve self-hosted operation (only the public identifiers listed above leave the machine), the safety of the scanned repository, and executable evidence. Start with an [issue](https://github.com/mdesantis1984/labsecurity/issues) and follow [`CONTRIBUTING.md`](CONTRIBUTING.md). LabSecurity is distributed under the [Apache 2.0](LICENSE) license.

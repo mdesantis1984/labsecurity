@@ -113,7 +113,7 @@ One table in `labsec/tools.py` (`TOOLS`) lists every tool with its runner, categ
 | `trufflehog` | secrets | online; same scope as Gitleaks; only results the provider **verified** | Trufflehog Scan (verified is Critical) |
 | `trivy` | sca (also iac, container) | always | Trivy Scan |
 | `osv-scanner` | sca | online and the scope has a lockfile or manifest | OSV Scan |
-| `zizmor` | iac | the scope has `.github/workflows/*.yml`; offline audits only, no GitHub token | SARIF (its own test, `zizmor`) |
+| `zizmor` | iac | the scope has `.github/workflows/*.yml`; offline audits only, no GitHub token | SARIF (its own DefectDojo test type, `zizmor Scan (SARIF)`, from the SARIF driver name) |
 | `hadolint` | iac | the scope has a `Dockerfile`, `*.Dockerfile` or `Containerfile` | Hadolint Dockerfile check (only the security rules `DL3002`, `DL3020`, `DL3026`, `DL3064` keep a blocking level; the rest import as Info, see [RULES.md](RULES.md#hadolint-which-rules-block)) |
 | `syft` | sbom | always; writes `syft-sbom.cdx.json` in the run's `raw/` folder, nothing is imported | none |
 | `sonarqube` | quality | always | SonarQube Scan |
@@ -159,7 +159,7 @@ with the valid list and nothing runs or imports.
   so. Its scanners share one DefectDojo test, so a run limited to one scanner would close the other scanner's findings
   on import.
 - **`--category quality` also runs ESLint** on a TypeScript or JavaScript project, because SonarQube reads ESLint's report
-  as external issues and would otherwise close them on import. ESLint is then not imported and has no row in the summary; if it
+  as external issues and would otherwise close them on import. ESLint is then not imported and its summary row is `skipped` ("category not selected"); if it
   fails, the run lists it as `failed` (reason starts with "ran only to feed SonarQube external issues", exit 3) and SonarQube
   does not receive the external issues.
 - **SonarQube** is required only when the run uses it: `quality`, or `sast` on a C# project (the .NET step feeds it). On
