@@ -19,7 +19,7 @@ LabSecurity brings open analyzers, a central findings database, and triage rules
 - **Trivy** downloads its vulnerability database on every run.
 - **`labsec mark-fp`** sends only public CVE/GHSA ids to CISA KEV, FIRST EPSS and OSV, plus the evidence URL and the `--source` pages you cite (fetched to check the quote); never code, paths or project names.
 
-`LABSEC_OFFLINE=1` turns off the traffic of TruffleHog, OSV-Scanner and the `mark-fp` checks (every claim is then only proposed). It does **not** cover Trivy: it still downloads its database. Opengrep, ESLint, Gitleaks, zizmor, Hadolint and Syft have no network.
+`LABSEC_OFFLINE=1` turns off the traffic of TruffleHog, OSV-Scanner and the `mark-fp` checks (every claim is then rejected with "evidence unavailable, retry later"). It does **not** cover Trivy: it still downloads its database. Opengrep, ESLint, Gitleaks, zizmor, Hadolint and Syft have no network.
 
 | What it provides | Why it matters |
 | --- | --- |
@@ -58,12 +58,10 @@ full lap through `labsec gate` answers PASS before a pull request.
 Marking a false positive is a claim, not a verdict. `labsec mark-fp` needs one of eight OpenVEX-style justification labels
 and a `file:line` reason, then checks the claim against public data (CISA KEV, FIRST EPSS, OSV, and DefectDojo itself). The
 result is *accepted* (Medium, Low and Info with clean checks; Critical and High with clean checks **and** at least two
-`--source`/`--quote` pairs from different organisations of the reviewed official-sources allowlist `config/fp-sources.toml`, for example the Python and Docker documentation, which LabSecurity
-fetches and searches for the quoted text, visible, not negated and within 500 characters of the quote, with an anchor of the finding: its CWE or CVE/GHSA id, and `--topic` only if it has none; exact hosts, no forums or mailing lists; mirrors of one registry count as one source), *proposed* (a Critical or High without two verified official sources, or any check
-that cannot answer: KEV, a high EPSS, a source that fails, no network) or *rejected* (a check contradicts the claim). An
+`--source`/`--quote` pairs from different source groups of the reviewed official-sources allowlist `config/fp-sources.toml`, for example the Python and Docker documentation, which LabSecurity
+fetches and searches for the quoted text, visible, not negated and within 500 characters of the quote, with an anchor of the finding: its CWE or CVE/GHSA id, or a `--topic` (with three groups when the finding has a CWE/CVE/GHSA that no source names); exact hosts, no forums or mailing lists; mirrors of one registry count as one source), or *rejected* (exit 2, nothing written, with the exact reason: too few source groups, the source does not name the finding, KEV, a high EPSS, OSV contradicts it; "evidence unavailable, retry later" when a source or feed does not answer). `mark-fp` always decides: there is no proposal queue. If the finding has a CWE/CVE/GHSA that no source names, `--topic` may be used, but then three source groups are required. An
 auto-accepted Critical or High is recorded in DefectDojo with its sources, quotes and actor, listed by `labsec fp-review`
-and reverted with `labsec unmark-fp`. A proposal keeps blocking until a person runs
-`labsec approve-fp <id>` in a terminal. It is a guardrail against accidental or scripted approval, not a security boundary: a program that
+and reverted with `labsec unmark-fp`. A rejected claim leaves the finding open: fix the code. `labsec approve-fp <id>` remains only as an optional manual override of proposals that older versions left behind. It is a guardrail against accidental or scripted approval, not a security boundary: a program that
 opens its own terminal can pass it, which is why the approval note records the operating-system account. From `mark-fp` only public identifiers leave the machine (see the list of what leaves it, above). Details in
 [docs/TRIAGE.md](docs/TRIAGE.md); the sources behind the design are quoted in
 [docs/research/expert-sources.md](docs/research/expert-sources.md).
@@ -124,8 +122,7 @@ skills folder and the LabSecurity data folder. Report the result of `bin/scan --
 ```text
 Scan this repository with LabSecurity and turn findings into tasks. Use the labsecurity skill: run `labsec gate` on this
 repository, triage every blocking finding against the real code (true positive; false positive with a --justification label
-and a file:line reason, knowing that Critical and High only become proposals that I approve myself with `labsec
-approve-fp`; or "to confirm" when in doubt), never accept a risk, then write the tasks for confirmed true positives with
+and a file:line reason, deciding through `mark-fp` with official sources (a rejection means fix the code); or "to confirm" when in doubt), never accept a risk, then write the tasks for confirmed true positives with
 `labsec tasks` to a markdown file I name. Report the verdict, the number of blocking findings, the false positives with
 their reasons, the items to confirm, the tasks created and where the report was saved.
 ```
@@ -172,7 +169,7 @@ and tell me. Report the doctor result, the before and after counts, and any diff
 - A work copy is scanned: the original repository is never modified and reports are stored outside it.
 - Credentials are generated locally with mode 600 and are never printed, logged, or included in reports.
 - Images, binaries, and rule packs are pinned by digest, commit, or checksum; no third-party code is versioned here.
-- An agent never accepts a risk. A false positive needs a justification label, a verifiable `file:line` reason and passing evidence checks; Critical and High wait for a human.
+- An agent never accepts a risk. A false positive needs a justification label, a verifiable `file:line` reason and passing evidence checks; Critical and High need official sources and are accepted or rejected at once.
 - A scan by category is never a pass; the gate always runs the full lap.
 - If the lab fails, the gate is BLOCKED; it is never skipped silently.
 

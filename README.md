@@ -58,12 +58,9 @@ y sólo la vuelta completa de `labsec gate` responde PASS antes de un pull reque
 Marcar un falso positivo es una afirmación, no un veredicto. `labsec mark-fp` exige una de ocho etiquetas de justificación
 al estilo OpenVEX y un motivo `archivo:línea`, y contrasta la afirmación con datos públicos (CISA KEV, FIRST EPSS, OSV y el
 propio DefectDojo). El resultado es *aceptado* (Medium, Low e Info con comprobaciones limpias; Critical y High con comprobaciones
-limpias **y** al menos dos pares `--source`/`--quote` de organizaciones distintas de la lista de fuentes oficiales `config/fp-sources.toml` (revisada por pull request), por ejemplo la documentación de Python
-y la de Docker, que LabSecurity descarga y en las que busca el texto citado, visible, sin negación y a menos de 500 caracteres de la cita, con un identificador del hallazgo: su CWE o CVE/GHSA, y `--topic` solo si no tiene ninguno; hosts exactos, sin foros ni listas de correo; los espejos de un mismo registro cuentan como una sola fuente), *propuesto* (un Critical o High sin dos fuentes oficiales
-verificadas, o cualquier comprobación que no pueda responder: KEV, un EPSS alto, una fuente que falla, sin red) o *rechazado*
-(una comprobación contradice la afirmación). Un Critical o High aceptado automáticamente queda en DefectDojo con sus fuentes,
-las citas y el actor, `labsec fp-review` lo lista para auditarlo y `labsec unmark-fp` lo revierte. Una
-propuesta sigue bloqueando hasta que una persona ejecuta `labsec approve-fp <id>` en una terminal. Es una barrera contra la aprobación accidental o desde un script, no una frontera de seguridad: un
+limpias **y** al menos dos pares `--source`/`--quote` de grupos de organizaciones distintos de la lista de fuentes oficiales `config/fp-sources.toml` (revisada por pull request), por ejemplo la documentación de Python
+y la de Docker, que LabSecurity descarga y en las que busca el texto citado, visible, sin negación y a menos de 500 caracteres de la cita, con un identificador del hallazgo: su CWE o CVE/GHSA, o `--topic` (con tres grupos si el hallazgo tiene CWE/CVE/GHSA que ninguna fuente nombra); hosts exactos, sin foros ni listas de correo; los espejos de un mismo registro cuentan como una sola fuente), o *rechazado* (salida 2, sin escribir nada y con el motivo exacto: faltan grupos de fuentes, la fuente no nombra el hallazgo, KEV, un EPSS alto, OSV la contradice; "evidence unavailable, retry later" si una fuente o un feed no responde). `mark-fp` siempre decide: no hay cola de propuestas. Si el hallazgo tiene un CWE/CVE/GHSA que ninguna fuente nombra, se puede usar `--topic`, pero entonces hacen falta tres grupos de fuentes. Un Critical o High aceptado automáticamente queda en DefectDojo con sus fuentes,
+las citas y el actor, `labsec fp-review` lo lista para auditarlo y `labsec unmark-fp` lo revierte. Una afirmación rechazada deja el hallazgo abierto: hay que corregir el código. `labsec approve-fp <id>` queda solo como anulación manual opcional de las propuestas que dejaron versiones anteriores. Es una barrera contra la aprobación accidental o desde un script, no una frontera de seguridad: un
 programa que abra su propia terminal puede pasarla; por eso la nota de aprobación registra la cuenta del sistema operativo.
 De `mark-fp` sólo salen identificadores públicos (ver la lista de lo que sale de la máquina, arriba). Detalles en [docs/TRIAGE.md](docs/TRIAGE.md); las fuentes del diseño
 están citadas en [docs/research/expert-sources.md](docs/research/expert-sources.md).
@@ -124,8 +121,7 @@ carpeta de skills y de la carpeta de datos de LabSecurity. Informa el resultado 
 ```text
 Analiza este repositorio con LabSecurity y convierte los hallazgos en tareas. Usa la skill labsecurity: ejecuta
 `labsec gate` sobre este repositorio, clasifica cada hallazgo bloqueante contra el código real (verdadero positivo; falso positivo con una etiqueta
---justification y un motivo archivo:línea, sabiendo que Critical y High sólo quedan como propuestas que yo apruebo con
-`labsec approve-fp`; o "a confirmar" si hay dudas), nunca aceptes un riesgo y escribe las tareas
+--justification y un motivo archivo:línea, decidiendo con `mark-fp` y fuentes oficiales: si lo rechaza, corrige el código; o "a confirmar" si hay dudas), nunca aceptes un riesgo y escribe las tareas
 de los verdaderos positivos con `labsec tasks` en el archivo markdown que yo indique. Informa el veredicto, la cantidad
 de hallazgos bloqueantes, los falsos positivos con sus motivos, los puntos a confirmar, las tareas creadas y dónde se
 guardó el informe.

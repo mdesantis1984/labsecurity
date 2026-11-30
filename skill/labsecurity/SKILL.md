@@ -44,21 +44,22 @@ The first start downloads images and takes a few minutes. DefectDojo is at `http
 
 1. **Never accept risk.** No command does it; do not use the DefectDojo UI or API to set `risk_accepted`. Accepting a risk is
    a human decision.
-2. **Never approve your own false positive.** `labsec approve-fp` is for a human at a terminal. Never run it, never look
-   for a way around it, and never retry a rejected claim with another label.
+2. **You decide through `mark-fp`, nothing else.** It answers `accepted` or `rejected` at once. `labsec approve-fp` is only an optional
+   manual override of old proposals, for a person at a terminal: never run it, never fake a terminal, never retry a rejected
+   claim with another label. A rejected claim means fix the code.
 3. A false positive needs a `--justification` label **and** a reason with `file:line`. No label, no reason, no claim.
-   For a Critical or High you decide only through `mark-fp`, with **at least two sources you fetched yourself** from the
-   official documentation, from different organisations (only hosts of `config/fp-sources.toml` count; `docs.python.org` and
+   For a Critical or High you decide only through `mark-fp`, with **at least two sources you fetched yourself** (three on the topic path) from the
+   official documentation, from different independence groups (only hosts of `config/fp-sources.toml` count; `docs.python.org` and
    `peps.python.org` are one), each with the exact sentence that backs the claim
    (`--source <https url> --quote "<exact text>"`; LabSecurity fetches them again and checks the quote). Each page must
-   mention the finding's CWE or CVE/GHSA id within 500 characters of the quote (a rule id counts only if the finding has no
-   CWE/CVE/GHSA); if the finding has none of them, add `--topic <one specific word of its title, description or rule id>` (6+
-   characters, a whole word, not a generic one such as `security`, `docker` or `command`; refused when the finding has a CWE/CVE/GHSA).
+   mention the finding's CWE or CVE/GHSA id within 500 characters of the quote (strong path, two groups). If no source names it, or
+   the finding has none, add `--topic <one specific word of its title, description or rule id>` (6+
+   characters, a whole word, not a generic one such as `security`, `docker` or `command`): a finding with a CWE/CVE/GHSA that no source names then needs **three** groups; one without any keeps two.
    Hosts match exactly, forums, Q&A, playgrounds and mailing-list pages never count, and NVD/cve.org/MITRE (or OSV/OpenSSF) are
-   one source, not two. If LABSEC_EVIDENCE_PROXY is set, Critical/High claims stay `proposed`.
+   one source, not two. If LABSEC_EVIDENCE_PROXY is set, Critical/High claims are rejected.
    Never invent a quote, never cite a page you did not read (a quote hidden in the page, negated, or echoed by the URL does not count),
    never use a blog or a free hosting platform, never ask to add a host to the allowlist from here (it is a reviewed pull request), and never fake a terminal or
-   look for another way to approve or accept: if the command answers `proposed` or `rejected`, that is the answer.
+   look for another way to approve or accept: if the command answers `rejected`, that is the answer (a reason starting "evidence unavailable, retry later" is not a verdict: retry later).
 4. Doubt is not a false positive: use `mark --to-confirm`, report it as "to confirm", and let it keep blocking.
 5. Never claim as a false positive a secret TruffleHog verified (it is live: report it, ask to rotate it) or a CVE in the
    CISA KEV catalog. Never claim one just to unblock a PR.
@@ -110,7 +111,7 @@ A `--category` run is **partial**: its exit 0 is not a pass (`partial: true`, `c
 not run). Say "PARTIAL, not a pass" in your report. Only `labsec gate` answers PASS. Unknown category: exit 1, nothing runs.
 
 A tool with nothing to look at is `skipped` with a reason (not a failure). TruffleHog and OSV-Scanner need the network;
-`LABSEC_OFFLINE=1` skips them (it does **not** cover Trivy, which downloads its database) and makes every false-positive claim only a proposal: use it only if the user asks. TruffleHog
+`LABSEC_OFFLINE=1` skips them (it does **not** cover Trivy, which downloads its database) and makes every false-positive claim `rejected` ("evidence unavailable, retry later"): use it only if the user asks. TruffleHog
 verification means trying the found credential against its provider, which is why it needs the network.
 `scan --doctor` checks the lab (exit 0 healthy, 3 failing checks).
 
@@ -131,16 +132,15 @@ Labels: `component_not_present`, `vulnerable_code_not_present`, `vulnerable_code
 exits 1.
 
 `mark-fp` checks the claim against public data (CISA KEV, FIRST EPSS, OSV, verified TruffleHog findings, the evidence URL) and
-answers one of three outcomes:
+decides at once, with one of two outcomes (plus `already_false_positive`):
 
 | Outcome | Meaning | You do |
 | --- | --- | --- |
 | `accepted` | every check passed and, for Critical/High, `auto_accepted: true` (two official sources of different organisations fetched, showing their quotes and mentioning the finding); Medium/Low/Info need only the checks. The finding is closed as a false positive | list it in your report with its sources (`labsec unmark-fp <id>` reverts; `labsec fp-review` lists the auto-accepted ones for audit) |
-| `proposed` | a Critical/High without two verified sources, or a check needs a human (KEV, high EPSS, no network); the finding keeps **blocking** | read `sources[]` and `reasons[]`: fix a source or its quote and run `mark-fp` again once; otherwise stop and tell the human to run `labsec approve-fp <id>` in a terminal; `labsec reject-fp <id> --note "..."` withdraws it |
-| `rejected` | a check contradicts the claim (exit 2); nothing is written | treat it as a true positive or "to confirm"; do not retry with another label |
+| `rejected` (exit 2) | the evidence does not hold the claim: too few groups, no anchor, a quote missing or negated, KEV, high EPSS, OSV, a verified secret, or "evidence unavailable, retry later"; nothing is written and the finding keeps **blocking** | read `reasons[]` (each names the exact rule): fix a source or its quote and run `mark-fp` again once if the claim is really true; otherwise fix the code, or mark it "to confirm". Never retry with another label. If the reason starts "evidence unavailable, retry later", retry later |
 
 `labsec fp-review [<project>]` lists marks past their 90-day review date and **legacy** marks made before evidence checks
-existed; they stay valid until a human re-checks them.
+existed; they stay valid until a person re-checks them. A finding tagged `labsec-fp-proposed` is an old proposal: run `mark-fp` on it again to decide it.
 
 Judge against the real code, not the tool title: reachability, input source, sanitization and framework protections
 decide. Findings already classified in DefectDojo are not reviewed again.
@@ -170,7 +170,7 @@ markers. Write the failing test first, then fix.
 `labsec report <project> [--pr-body]` returns markdown: counts by severity, new Critical/High with `file:line` and a
 one-line explanation, what blocks, items to confirm, false positives (with justification, reason and review date) and the DefectDojo link. Use `--pr-body`
 for PR descriptions (it omits the paths of credential findings). Your final message always states: verdict (PASS or
-BLOCKED, or PARTIAL for a category run), blocking count, false positives accepted and proposed (with reasons), items "to confirm", tasks created and the report link.
+BLOCKED, or PARTIAL for a category run), blocking count, false positives accepted and rejected (with reasons), items "to confirm", tasks created and the report link.
 
 ## Where files go
 

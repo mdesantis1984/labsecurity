@@ -19,7 +19,7 @@ bin/labsec report <project> [--run latest] [--pr-body] [--out DIR] [--no-save] [
 bin/labsec mark-fp <dd-id> --justification <label> --reason "<file:line> - why"
                            [--evidence-url https://...] [--source https://... --quote "<exact text>"]... [--topic TERM]...
                            [--json]                                                      labsec.mark/v1 (docs/TRIAGE.md)
-bin/labsec approve-fp <dd-id> [--json]      # HUMAN ONLY, reads /dev/tty; re-checks first  labsec.mark/v1
+bin/labsec approve-fp <dd-id> [--json]      # optional manual override of an OLD proposal, reads /dev/tty  labsec.mark/v1
 bin/labsec reject-fp <dd-id> --note "why" [--json]                                       labsec.mark/v1
 bin/labsec fp-review [<project>] [--json]          # past review, legacy, auto-accepted C/H   labsec.fp-review/v1
 bin/labsec unmark-fp <dd-id> [--json]                                                    labsec.mark/v1
@@ -31,17 +31,16 @@ bin/labsec verify-closed <project> <dd-id...> [--json]                          
 
 Query and triage commands read the DefectDojo API only. Failures with `--json` print `{"schema": "labsec.error/v1", "error": "...", "exit_code": N}`.
 Exit codes: `gate` as below (0 PASS, 1 cannot start, 2 findings, 3 lab/tool failure); `findings`, `report`, `mark*`, `approve-fp`, `reject-fp`, `fp-review`, `tasks`: 0 ok,
-1 usage or invalid input (for `mark-fp`, also a missing or unknown `--justification`), 3 lab or DefectDojo failure; `verify-closed` and `tasks --close`: 2 when a finding is not mitigated; `mark-fp`: 2 when the evidence checks reject the claim.
-`mark-fp --source URL --quote TEXT` (repeatable, in pairs): a Critical/High (or unknown-severity) false positive is accepted
-without a human only with at least two sources from different independence groups (docs.python.org and peps.python.org are one;
+1 usage or invalid input (for `mark-fp`, also a missing or unknown `--justification`), 3 lab or DefectDojo failure; `verify-closed` and `tasks --close`: 2 when a finding is not mitigated; `mark-fp`: 2 when the claim is rejected (the evidence or the sources do not hold it, or are unavailable).
+`mark-fp --source URL --quote TEXT` (repeatable, in pairs): `mark-fp` always decides, `accepted` or `rejected` (exit 2, nothing written, the reasons name the rule that failed; a feed or source that does not answer says "evidence unavailable, retry later"). A Critical/High (or unknown-severity) false positive is accepted
+only with at least two sources from different independence groups (docs.python.org and peps.python.org are one;
 NVD, cve.org and MITRE are one; OSV and OpenSSF are one) of the official allowlist `config/fp-sources.toml` (exact hosts, no
 forums, Q&A, playgrounds or mailing lists), each fetched over https (port 443, not through `LABSEC_EVIDENCE_PROXY`) with a 2xx
 answer, showing its quote as a reader sees it (not hidden, not negated anywhere in its sentence, not echoed by the URL, not
 the same quote twice) and mentioning an anchor of the finding within 500 characters of the quote: its CWE or CVE/GHSA id (one
-of them is required when the finding has any; a rule id counts only if it appears) or, only for a finding with none of those,
-`--topic TERM` (one whole word of the finding's title, description or rule id, 6+ characters, not a generic word such as
-`security` or `docker`), and clean automatic checks; otherwise it is `proposed`. Evidence-based, not a security boundary. `--evidence-url` keeps working. See
-[TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-two-independent-official-sources).
+of them is the strong path; when no source names the finding's CWE/CVE/GHSA, `--topic TERM` (one whole word of the finding's title, description or rule id, 6+ characters, not a generic word such as
+`security` or `docker`) is the topic path and needs at least 3 groups; a finding with none of those ids keeps 2 groups), and clean automatic checks; otherwise it is `rejected`. `approve-fp` and `reject-fp` only act on proposals left by older versions. Evidence-based, not a security boundary. `--evidence-url` keeps working. See
+[TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-official-sources).
 Nothing in LabSecurity sets `risk_accepted`: accepting a risk is a human decision.
 
 ## Exit codes
