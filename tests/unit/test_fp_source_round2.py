@@ -222,22 +222,22 @@ def test_a_tool_internal_rule_id_of_four_characters_is_an_anchor():
     assert evidence.finding_anchors(finding(2, "High", cwe=0, vuln_id_from_tool="S54")) == []
 
 
-def test_topic_is_refused_for_a_finding_that_has_a_cwe_cve_or_ghsa_and_nothing_changes():
+def test_a_topic_is_accepted_for_a_finding_that_has_a_cwe_cve_or_ghsa_but_then_three_groups_are_needed():
     for f in (finding(1, "High", "Use of subprocess with shell=True", cwe=78),
               finding(1, "High", "Use of subprocess with shell=True CVE-2021-44228", cwe=0),
               finding(1, "High", "Use of subprocess with shell=True GHSA-jfh8-c2jp-5v3q", cwe=0)):
-        d = FakeDojo([f])
-        runner = clean_evidence(sources_routes())
-        with pytest.raises(UsageError) as error:
-            mark(d, runner=runner, topics=["subprocess"])
-        assert "--topic" in str(error.value) and ("CWE" in str(error.value) or "CVE" in str(error.value)) and d.writes() == [] and runner.http.requests == []
+        assert evidence.validate_topics(["subprocess"], f) == ["subprocess"]
+    d = FakeDojo([finding(1, "High", "Use of subprocess with shell=True", cwe=78)])
+    pages = sources_routes({("GET", PYTHON): page(body(f"The subprocess module. {Q_PYTHON}")), ("GET", DOCKER): page(body(f"subprocess. {Q_DOCKER}"))})
+    result = mark(d, runner=clean_evidence(pages), topics=["subprocess"])
+    assert result["outcome"] == "rejected" and "at least 3" in " ".join(result["reasons"]) and d.writes() == []
 
 
-def test_a_cwe_finding_is_proposed_when_the_pages_only_name_a_topic_like_word():
+def test_a_cwe_finding_is_rejected_when_the_pages_only_name_a_topic_like_word_and_no_topic_was_given():
     d = FakeDojo([finding(1, "High", "Use of subprocess with shell=True", cwe=78)])
     pages = sources_routes({("GET", PYTHON): page(body(f"The subprocess module. {Q_PYTHON}")), ("GET", DOCKER): page(body(f"subprocess. {Q_DOCKER}"))})
     result = mark(d, routes=pages)
-    assert result["outcome"] == "proposed" and [s["status"] for s in result["sources"]] == ["no_anchor", "no_anchor"]
+    assert result["outcome"] == "rejected" and [s["status"] for s in result["sources"]] == ["no_anchor", "no_anchor"] and "--topic" in " ".join(result["reasons"])
     assert d.store[1]["false_p"] is False
 
 
@@ -308,10 +308,10 @@ def test_a_negation_anywhere_in_the_sentence_of_the_quote_negates_it(text):
     assert found.status == "negated", text
 
 
-def test_a_negation_in_the_sentence_is_recorded_and_the_claim_stays_proposed():
+def test_a_negation_in_the_sentence_is_recorded_and_the_claim_is_rejected():
     d = lab()
     result = mark(d, routes=sources_routes({("GET", PYTHON): page(body(f"CWE-89. {Q_PYTHON}, which is not true."))}))
-    assert result["outcome"] == "proposed" and result["sources"][0]["status"] == "negated"
+    assert result["outcome"] == "rejected" and result["sources"][0]["status"] == "negated"
 
 
 QUOTE_WITH_NOT = "do not use shell=True when the command comes from a user"
@@ -376,7 +376,7 @@ def test_the_headers_deadline_is_the_deadline_the_caller_passes():
     assert time.monotonic() - started < 0.8
 
 
-def test_a_source_whose_headers_drip_is_unreachable_and_the_claim_is_proposed(monkeypatch):
+def test_a_source_whose_headers_drip_is_unreachable_and_the_claim_is_rejected(monkeypatch):
     monkeypatch.setattr(evidence, "SOURCE_DEADLINE", 0.3)
     monkeypatch.setattr(evidence, "_assert_public", lambda host: None)
     session = SlowHeaders(1.0, FakeResponse(200, b"x", {"Content-Type": "text/html"}))
@@ -405,11 +405,11 @@ def test_the_client_knows_when_it_goes_through_a_proxy(monkeypatch):
     assert evidence.RequestsHttp(session=FakeSession()).proxied is True
 
 
-def test_a_source_fetched_through_a_proxy_does_not_count_and_the_high_claim_stays_proposed():
+def test_a_source_fetched_through_a_proxy_does_not_count_and_the_high_claim_is_rejected():
     runner = evidence.Evidence(http=ProxiedHttp(sources_routes()), cache=evidence.FeedCache(None), offline=False)
     d = lab()
     result = mark(d, runner=runner)
-    assert result["outcome"] == "proposed" and d.store[1]["false_p"] is False and d.store[1]["active"] is True
+    assert result["outcome"] == "rejected" and d.store[1]["false_p"] is False and d.store[1]["active"] is True
     assert [s["status"] for s in result["sources"]] == ["proxied", "proxied"]
     assert "LABSEC_EVIDENCE_PROXY" in result["sources"][0]["detail"] and "peer" in result["sources"][0]["detail"]
     assert evidence.assess_sources([evidence.SourceResult(**{**s, "anchors": tuple(s["anchors"])}) for s in result["sources"]])[0] is False
@@ -476,7 +476,7 @@ def test_osv_and_openssf_are_one_group_and_mark_fp_proposes_them():
     d = lab()
     result = mark(d, sources=[(OSV_A, Q_PYTHON), (OSSF, Q_DOCKER)], routes=routes)
     assert [s["status"] for s in result["sources"]] == ["verified", "verified"]
-    assert result["outcome"] == "proposed" and d.store[1]["false_p"] is False and "1 distinct" in " ".join(result["reasons"])
+    assert result["outcome"] == "rejected" and d.store[1]["false_p"] is False and "1 distinct" in " ".join(result["reasons"])
     assert {s["group"] for s in result["sources"]} == {evidence.load_allowlist().group_of("osv.dev")}
     assert result["source_groups"] == [evidence.load_allowlist().group_of("osv.dev")]
 

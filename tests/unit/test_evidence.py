@@ -315,7 +315,8 @@ def test_offline_makes_every_network_check_unavailable_without_one_request():
         assert checks[name].status == "unavailable" and "offline" in checks[name].detail
     assert checks["trufflehog"].status == "pass"
     assert ev.http.requests == []
-    assert evidence.decide("Medium", list(checks.values())).outcome == "proposed"
+    decision = evidence.decide("Medium", list(checks.values()))
+    assert decision.outcome == "rejected" and decision.transient is True and decision.reasons[0].startswith("evidence unavailable, retry later")
 
 
 def test_offline_defaults_to_the_environment(monkeypatch):
@@ -333,7 +334,8 @@ def test_a_feed_that_fails_is_unavailable_never_pass(failure):
     checks = by_name(ev.check(FakeDojo([f]), f, "component_not_present", None))
     for name in ("kev", "epss", "osv"):
         assert checks[name].status == "unavailable"
-    assert evidence.decide("Low", list(checks.values())).outcome == "proposed"
+    decision = evidence.decide("Low", list(checks.values()))
+    assert decision.outcome == "rejected" and decision.transient is True and decision.reasons[0].startswith("evidence unavailable, retry later")
 
 
 @pytest.mark.parametrize(
@@ -513,15 +515,17 @@ def test_a_rejected_check_rejects_whatever_the_severity():
 
 
 @pytest.mark.parametrize("sev", ["Critical", "High"])
-def test_critical_and_high_are_always_proposed_even_when_every_check_passes(sev):
+def test_critical_and_high_are_rejected_without_sources_even_when_every_check_passes(sev):
     decision = evidence.decide(sev, checks_with(kev="pass", epss="pass", trufflehog="pass"))
-    assert decision.outcome == "proposed" and sev in " ".join(decision.reasons)
+    assert decision.outcome == "rejected" and sev in " ".join(decision.reasons) and "not enough groups" in " ".join(decision.reasons)
 
 
 @pytest.mark.parametrize("status", ["needs_human", "unavailable"])
 @pytest.mark.parametrize("sev", ["Medium", "Low", "Info"])
-def test_a_check_that_needs_a_human_or_is_unavailable_proposes(sev, status):
-    assert evidence.decide(sev, checks_with(kev="pass", epss=status)).outcome == "proposed"
+def test_a_check_that_needs_a_human_or_is_unavailable_rejects(sev, status):
+    decision = evidence.decide(sev, checks_with(kev="pass", epss=status))
+    assert decision.outcome == "rejected" and decision.transient is (status == "unavailable")
+    assert evidence.check_decision(checks_with(kev="pass", epss="pass")) is None
 
 
 @pytest.mark.parametrize("sev", ["Medium", "Low"])

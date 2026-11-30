@@ -187,7 +187,7 @@ def _finding_line(item: dict) -> str:
     if item.get("triage") and item["triage"] != "untriaged":
         bits.append(item["triage"])
     if item.get("proposed_fp"):
-        bits.append(f"FP proposed: a human runs `labsec approve-fp {item['id']}`")
+        bits.append(f"old FP proposal: `labsec mark-fp {item['id']}` decides it again with official sources; `labsec approve-fp {item['id']}` is an optional manual override")
     link = f" <{item['url']}>" if item.get("url") else ""
     return f"- **{item['severity']}** `{where(item)}` - {explanation(item)} ({', '.join(bits)}){link}"
 

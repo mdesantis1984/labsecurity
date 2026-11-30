@@ -77,7 +77,8 @@ MAX_REDIRECTS = 3
 MAX_URL = 500
 # D7: Critical/High auto-acceptance sources
 MAX_SOURCES = 5
-MIN_DOMAINS = 2
+MIN_DOMAINS = 2  # independence groups the strong path needs
+MIN_TOPIC_GROUPS = 3  # independence groups the topic path needs (the finding's CWE/CVE/GHSA is named by no counted source)
 MIN_QUOTE = 20
 MAX_QUOTE = 400
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
@@ -173,7 +174,7 @@ def registrable_domain(host: str | None) -> str | None:
 
     Conservative on purpose: the last two labels, or three under a known multi-label suffix (bbc.co.uk). Two hosts of the
     same registrable domain count as one source. Where this errs it lumps unrelated sites together (a.github.io and
-    b.github.io are both github.io), which can only make a claim need a human, never accept one by mistake.
+    b.github.io are both github.io), which can only make a claim be rejected, never accept one by mistake.
     """
     text = (host or "").strip().lower().rstrip(".")
     if not text:
@@ -316,7 +317,7 @@ def _strings(value, what: str) -> list[str]:
 
 def load_allowlist(path=None) -> Allowlist:
     """`config/fp-sources.toml` as an Allowlist. A missing, unreadable or malformed file is an EMPTY list with the reason:
-    no source is official then, so every claim stays proposed (fail closed)."""
+    no source is official then, so every claim is rejected (fail closed)."""
     where = Path(path) if path else Paths.from_env().root / FP_SOURCES_FILE
     try:
         raw = tomllib.loads(where.read_text(encoding="utf-8"))
@@ -602,20 +603,33 @@ def _mark_duplicate_quotes(results: list[SourceResult]) -> list[SourceResult]:
     return out
 
 
-def assess_sources(results: Sequence[SourceResult]) -> tuple[bool, str]:
-    """(enough, detail): every supplied source verified (a repeated quote aside) and at least MIN_DOMAINS distinct ORGANISATIONS among them."""
+def topic_path(results: Sequence[SourceResult], strong: Sequence[str]) -> bool:
+    """True when the finding has a CWE/CVE/GHSA id but at least one counted source is anchored only by a topic: then the claim rests
+    on the topic path and needs MIN_TOPIC_GROUPS groups. A finding with no such id never uses it (its anchors are a rule id or a topic)."""
+    counted = [r for r in results if r.verified]
+    return bool(strong) and any(not any(strong_anchor(a) for a in r.anchors) for r in counted)
+
+
+def assess_sources(results: Sequence[SourceResult], strong: Sequence[str] = ()) -> tuple[bool, str]:
+    """(enough, detail): every supplied source verified (a repeated quote aside) and at least MIN_DOMAINS distinct independence GROUPS
+    among them (MIN_TOPIC_GROUPS on the topic path: the finding has `strong` ids but no counted source names one near its quote)."""
     if not results:
-        return False, f"needs at least {MIN_DOMAINS} --source/--quote pairs verified from different organisations (none given)"
+        return False, (f"not enough groups: needs at least {MIN_DOMAINS} --source/--quote pairs verified from different independence groups "
+                       f"({MIN_TOPIC_GROUPS} on the topic path), none given")
     failing = [r for r in results if not r.verified and r.status != "duplicate_quote"]
     if failing:
         return False, "source check failed: " + "; ".join(f"{r.url} {r.status}: {r.detail}" for r in failing)
     counted = [r for r in results if r.verified]
     # Independence is counted by group: mirrors of one registry (NVD, cve.org, MITRE) or of one feed (OSV, OpenSSF) are one source.
-    orgs = sorted({r.group or r.org for r in counted})
-    shown = "; ".join(f"{org} ({', '.join(sorted({r.domain for r in counted if (r.group or r.org) == org}))})" for org in orgs)
-    if len(orgs) < MIN_DOMAINS:
-        return False, f"only {len(orgs)} distinct organisation(s) ({shown}): needs at least {MIN_DOMAINS} sources from different organisations"
-    return True, f"{len(counted)} sources verified from {len(orgs)} distinct organisations ({shown})"
+    groups = sorted({r.group or r.org for r in counted})
+    shown = "; ".join(f"{org} ({', '.join(sorted({r.domain for r in counted if (r.group or r.org) == org}))})" for org in groups)
+    on_topic = topic_path(results, strong)
+    needed = MIN_TOPIC_GROUPS if on_topic else MIN_DOMAINS
+    if len(groups) < needed:
+        why = f"topic path: no counted source names {', '.join(strong[:4])} near its quote, so " if on_topic else ""
+        return False, f"not enough groups: only {len(groups)} distinct group(s) ({shown}); {why}it needs at least {needed} sources from different groups"
+    path = f" on the topic path (no source names {', '.join(strong[:4])})" if on_topic else ""
+    return True, f"{len(counted)} sources verified from {len(groups)} distinct groups{path} ({shown})"
 
 
 def finding_ids(finding: dict) -> list[str]:
@@ -668,14 +682,12 @@ def has_strong_id(finding: dict) -> bool:
 
 
 def validate_topics(topics, finding: dict) -> list[str]:
-    """`--topic` terms, only for a finding with no CWE, CVE or GHSA id (otherwise one of those must anchor the sources): one word of
-    at least MIN_TOPIC characters, not a generic word (TOPIC_STOPLIST), and a WHOLE word of the finding's title, description or rule id
-    (case-insensitive), so a topic cannot be invented, or made of a fragment, to make an unrelated page look relevant."""
+    """`--topic` terms: one word of at least MIN_TOPIC characters, not a generic word (TOPIC_STOPLIST), and a WHOLE word of the finding's
+    title, description or rule id (case-insensitive), so a topic cannot be invented, or made of a fragment, to make an unrelated page look
+    relevant. For a finding with a CWE, CVE or GHSA id a topic is the topic path: it counts only where no source names that id near its
+    quote, and then three independence groups are required (see `topic_path`)."""
     cleaned: list[str] = []
     topics = list(topics or [])
-    if topics and has_strong_id(finding):
-        raise UsageError("--topic is only for a finding with no CWE, CVE or GHSA id: this finding has one, and a source must mention it "
-                         "(a topic or a rule id alone cannot anchor a source)")
     haystack = _fold(" ".join(str(finding.get(key) or "") for key in ("title", "description", "vuln_id_from_tool")))
     for raw in topics:
         term = " ".join(str(raw or "").split())
@@ -712,11 +724,16 @@ class Check:
 
 @dataclass(frozen=True)
 class Decision:
-    outcome: str  # accepted | proposed | rejected
+    """D8: the mechanism always decides, so the outcome is `accepted` or `rejected`, never `proposed`. `transient` is True when the
+    only obstacle is a source or feed that did not answer (nothing was contradicted: retry later)."""
+
+    outcome: str  # accepted | rejected
     reasons: tuple[str, ...]
+    transient: bool = False
 
 
 LOW_SEVERITIES = ("Medium", "Low", "Info")
+TRANSIENT = "evidence unavailable, retry later"
 
 
 def needs_sources(severity) -> bool:
@@ -724,20 +741,50 @@ def needs_sources(severity) -> bool:
     return severity not in LOW_SEVERITIES
 
 
-def decide(severity: str | None, checks, sources: Sequence[SourceResult] | None = None) -> Decision:
-    """rejected when any check contradicts the claim. Otherwise accepted only when every check is clean and, unless the severity is
-    known to be Medium or lower, the sources hold: every supplied source verified, from at least two distinct organisations.
-    Anything else is proposed."""
-    rejected = [f"{c.name}: {c.detail}" for c in checks if c.status == "rejected"]
-    if rejected:
-        return Decision("rejected", tuple(rejected))
-    reasons = []
-    if needs_sources(severity):
-        enough, detail = assess_sources(sources or [])
+def _with_source(check: "Check") -> str:
+    return f"{check.name}: {check.detail}" + (f" <{check.source}>" if check.source else "")
+
+
+def _transient_source(result: SourceResult) -> bool:
+    """A source that did not answer (or answered 429/5xx) says nothing about the claim: retrying later may settle it."""
+    return result.status in ("unreachable", "unavailable") or (result.status == "http_error" and bool(result.http_status) and (result.http_status >= 500 or result.http_status == 429))
+
+
+def _rejection(definitive: Sequence[str], transient: Sequence[str]) -> Decision:
+    reasons = list(definitive)
+    if transient:
+        reasons.append(f"{TRANSIENT}: " + "; ".join(transient))
+    return Decision("rejected", tuple(reasons), transient=bool(transient) and not definitive)
+
+
+def _check_problems(checks) -> tuple[list[str], list[str]]:
+    """(definitive, transient) reasons of the automatic checks. A contradiction (`rejected`), a catalog hit or a score that cannot be
+    settled (`needs_human`: KEV, high or missing EPSS, no OSV data to compare) is definitive; a check that could not answer
+    (`unavailable`) is transient: it is never a pass."""
+    return ([_with_source(c) for c in checks if c.status in ("rejected", "needs_human")],
+            [_with_source(c) for c in checks if c.status == "unavailable"])
+
+
+def check_decision(checks) -> Decision | None:
+    """The rejection the automatic checks alone justify, or None when every one is clean."""
+    definitive, transient = _check_problems(checks)
+    return _rejection(definitive, transient) if definitive or transient else None
+
+
+def decide(severity: str | None, checks, sources: Sequence[SourceResult] | None = None, strong: Sequence[str] = ()) -> Decision:
+    """accepted when every check is clean and, unless the severity is known to be Medium or lower, the sources hold: every supplied source
+    verified, from at least two distinct independence groups (three on the topic path, see `topic_path`). Anything else is rejected
+    with the exact rule that failed; there is no human queue."""
+    definitive, transient = _check_problems(checks)
+    if not definitive and not transient and needs_sources(severity):
+        enough, detail = assess_sources(sources or [], strong)
         if not enough:
-            reasons.append(f"severity {severity or 'unknown (treated as High)'}: {detail}; or a human approves it")
-    reasons += [f"{c.name}={c.status}" for c in checks if c.status in ("needs_human", "unavailable")]
-    return Decision("proposed" if reasons else "accepted", tuple(reasons))
+            failing = [r for r in (sources or []) if not r.verified and r.status != "duplicate_quote"]
+            if failing and all(_transient_source(r) for r in failing):
+                transient.append(detail)
+            else:
+                definitive.append(f"severity {severity or 'unknown (treated as High)'}: {detail}")
+    return _rejection(definitive, transient) if definitive or transient else Decision("accepted", ())
 
 
 # ----------------------------------------------------------------------------- HTTP
@@ -1256,14 +1303,14 @@ class Evidence:
         ]
 
     # -- D7 sources: the pages the agent cites
-    def check_sources(self, sources: Sequence[tuple[str, str]], anchors: Sequence[str] = ()) -> list[SourceResult]:
+    def check_sources(self, sources: Sequence[tuple[str, str]], anchors: Sequence[str] = (), topics: Sequence[str] = ()) -> list[SourceResult]:
         """Fetch each (url, quote) over https and say whether it is an official source, answers 2xx, contains the quote as a reader
         sees it (not negated) and mentions an anchor of the finding. Only the URL is sent. Bounded by TOTAL_DEADLINE altogether."""
         limit = time.monotonic() + TOTAL_DEADLINE
-        results = [self._source(url, quote, list(anchors), limit) for url, quote in sources]
+        results = [self._source(url, quote, list(anchors), limit, topics) for url, quote in sources]
         return _mark_duplicate_quotes(results)
 
-    def _source(self, url: str, quote: str, anchors: list[str], limit: float) -> SourceResult:
+    def _source(self, url: str, quote: str, anchors: list[str], limit: float, topics: Sequence[str] = ()) -> SourceResult:
         host = urlsplit(url).hostname
         domain = registrable_domain(host) or str(host)
 
@@ -1329,13 +1376,15 @@ class Evidence:
             return result("negated", "the sentence of the quoted text holds a negation (not, never, no longer, n't, cannot): the page may say the opposite", response.status, org)
         found = anchors_near_quote(quote, texts, anchors)
         strong = [a for a in anchors if strong_anchor(a)]
+        wanted_topics = {t.casefold() for t in topics}
         near = f"within {ANCHOR_WINDOW} characters of the quoted text"
         if not found:
             if not anchors:
                 return result("no_anchor", "the finding has no CWE, CVE/GHSA or rule id to tie a source to it: add --topic <one word of the finding's title, description or rule id>", response.status, org)
-            return result("no_anchor", f"the page mentions none of the finding's anchors ({', '.join(anchors[:6])}) {near}: it is not about this finding", response.status, org)
-        if strong and not any(a in strong for a in found):
-            return result("no_anchor", f"the finding has {', '.join(strong[:4])}: a source must mention one of them {near} (a rule id or a topic alone is not enough)", response.status, org)
+            hint = f"; add --topic <one word of the finding's title, description or rule id> and give at least {MIN_TOPIC_GROUPS} sources from different groups" if strong and not wanted_topics else ""
+            return result("no_anchor", f"the page mentions none of the finding's anchors ({', '.join(anchors[:6])}) {near}: it is not about this finding{hint}", response.status, org)
+        if strong and not any(a in strong or a.casefold() in wanted_topics for a in found):
+            return result("no_anchor", f"the finding has {', '.join(strong[:4])}: a source must mention one of them {near}, or a --topic of the finding (then {MIN_TOPIC_GROUPS} groups are required); a rule id alone is not enough", response.status, org)
         if getattr(self.http, "proxied", False):
             return result("proxied", "fetched through LABSEC_EVIDENCE_PROXY: the address the connection reached cannot be checked (peer check), so this source does not count for auto-accept: a human decides", response.status, org, found)
         return result("verified", "the quote is on the page", response.status, org, found)

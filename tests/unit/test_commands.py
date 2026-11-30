@@ -77,10 +77,10 @@ def test_mark_fp_requires_a_valid_reason_and_confirms(dd, capsys):
     assert code == 0 and "REVERTED" in out and dd.store[4]["false_p"] is False
 
 
-def test_mark_fp_on_a_high_finding_is_only_a_proposal(dd, capsys):
-    code, out, _ = run(capsys, "mark-fp", "2", "--justification", "rule_misfire", "--reason", REASON)
-    assert code == 0 and out.startswith("PROPOSED false positive (needs a human): #2 High Api/Program.cs:14")
-    assert dd.store[2]["false_p"] is False and dd.store[2]["active"] is True
+def test_mark_fp_on_a_high_finding_without_sources_is_rejected(dd, capsys):
+    code, out, err = run(capsys, "mark-fp", "2", "--justification", "rule_misfire", "--reason", REASON)
+    assert code == 2 and out == "" and err.startswith("labsec: REJECTED false positive: #2 High Api/Program.cs:14")
+    assert dd.store[2]["false_p"] is False and dd.store[2]["active"] is True and dd.writes() == []
 
 
 def test_mark_fp_has_no_way_to_omit_the_reason(dd, capsys):

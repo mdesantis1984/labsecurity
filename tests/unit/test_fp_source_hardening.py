@@ -14,7 +14,7 @@ from fake_dojo import FakeDojo, finding
 from fake_http import FakeHttp, clean_evidence, epss_body, kev_feed, ok, osv_record
 from test_evidence import FakeResponse, FakeSession, http_with
 from test_fp_sources import (CVE, COMPONENT, DOCKER, GOOD, PAGE_DOCKER, PAGE_PYTHON, PYTHON, PYTHON_PEPS, Q_DOCKER, Q_PYTHON, REASON,
-                             assert_proposed_and_still_blocking, cve_lab, good_feeds, lab, mark, page, sources_routes)
+                             assert_rejected_and_still_blocking, cve_lab, good_feeds, lab, mark, page, sources_routes)
 
 from labsec import cli, commands, evidence, triage
 from labsec.evidence import HttpError, Response
@@ -112,7 +112,7 @@ def test_a_source_not_on_the_allowlist_is_not_official_and_does_not_count():
     blog = "https://random-blog.example.com/post"
     d = lab()
     result = mark(d, sources=[(PYTHON, Q_PYTHON), (blog, Q_DOCKER)], routes={("GET", PYTHON): page(PAGE_PYTHON), ("GET", blog): page(PAGE_DOCKER)})
-    assert_proposed_and_still_blocking(d, result, blog, "not_official")
+    assert_rejected_and_still_blocking(d, result, blog, "not_official")
     assert [s["status"] for s in result["sources"]] == ["verified", "not_official"]
 
 
@@ -185,7 +185,7 @@ def test_a_page_without_any_anchor_of_the_finding_does_not_count():
     assert found.status == "no_anchor" and "CWE-89" in found.detail
     d = lab()
     result = mark(d, routes=sources_routes({("GET", PYTHON): page(off_topic)}))
-    assert_proposed_and_still_blocking(d, result, PYTHON, "no_anchor")
+    assert_rejected_and_still_blocking(d, result, PYTHON, "no_anchor")
 
 
 @pytest.mark.parametrize("anchor, text", [("CWE-89", "see CWE-89 for details"), ("CWE-89", "SEE cwe-89."), ("CVE-2021-44228", "fixes (CVE-2021-44228)"),
@@ -217,7 +217,7 @@ def test_the_note_and_json_record_the_anchors_found_and_those_that_were_wanted()
 def test_a_finding_without_any_anchor_cannot_be_settled_by_sources_and_the_note_says_how_to_fix_it():
     d = FakeDojo([finding(1, "High", cwe=None, vuln_id_from_tool=None)])
     result = mark(d)
-    assert_proposed_and_still_blocking(d, result, "no_anchor", "--topic")
+    assert_rejected_and_still_blocking(d, result, "no_anchor", "--topic")
     assert result["anchors"] == []
 
 
@@ -283,12 +283,12 @@ def test_a_url_that_merely_shares_a_word_with_the_quote_is_fine():
     assert verdict(body(f"CWE-89 {Q_PYTHON}"), url="https://docs.python.org/3/library/subprocess.html#shell").status == "verified"
 
 
-def test_a_url_echo_is_never_fetched_and_the_claim_stays_proposed():
+def test_a_url_echo_is_never_fetched_and_the_claim_is_rejected():
     echo = "https://docs.python.org/3/search.html?q=" + Q_PYTHON.replace(" ", "+")
     d = lab()
     runner = clean_evidence(sources_routes({("GET", echo): page(body(f"CWE-89 {Q_PYTHON}"))}))
     result = mark(d, sources=[(echo, Q_PYTHON), (DOCKER, Q_DOCKER)], runner=runner)
-    assert_proposed_and_still_blocking(d, result, "quote_in_url")
+    assert_rejected_and_still_blocking(d, result, "quote_in_url")
     assert echo not in runner.http.urls()
 
 
@@ -296,7 +296,7 @@ def test_the_same_quote_used_for_two_sources_counts_once():
     both = sources_routes({("GET", DOCKER): page(PAGE_PYTHON)})
     d = lab()
     result = mark(d, sources=[(PYTHON, Q_PYTHON), (DOCKER, Q_PYTHON)], routes=both)
-    assert_proposed_and_still_blocking(d, result, "distinct")
+    assert_rejected_and_still_blocking(d, result, "distinct")
     assert [s["status"] for s in result["sources"]] == ["verified", "duplicate_quote"]
 
 
@@ -397,7 +397,7 @@ def test_a_quote_the_page_negates_does_not_count(lead):
     assert found.status == "negated", lead
     d = lab()
     result = mark(d, routes=sources_routes({("GET", PYTHON): page(body(f"CWE-89. {lead} {Q_PYTHON}"))}))
-    assert_proposed_and_still_blocking(d, result, "negated")
+    assert_rejected_and_still_blocking(d, result, "negated")
 
 
 def test_a_negation_in_an_earlier_or_later_sentence_does_not_matter():
@@ -419,8 +419,8 @@ def test_a_negation_across_a_tag_boundary_is_still_a_negation():
 def test_a_missing_or_unknown_severity_is_treated_as_high(severity):
     checks = [evidence.Check("kev", "pass", "x")]
     assert evidence.needs_sources(severity) is True
-    assert evidence.decide(severity, checks).outcome == "proposed"
-    assert evidence.decide(severity, checks, []).outcome == "proposed"
+    assert evidence.decide(severity, checks).outcome == "rejected"
+    assert evidence.decide(severity, checks, []).outcome == "rejected"
 
 
 @pytest.mark.parametrize("severity", ["Medium", "Low", "Info"])
@@ -430,9 +430,9 @@ def test_the_low_severities_still_need_no_sources(severity):
 
 
 @pytest.mark.parametrize("severity", [None, "Unknown"])
-def test_mark_fp_of_a_finding_with_no_known_severity_is_proposed_without_sources_and_auto_accepted_with_them(severity):
+def test_mark_fp_of_a_finding_with_no_known_severity_is_rejected_without_sources_and_auto_accepted_with_them(severity):
     d = FakeDojo([finding(1, severity)])
-    assert mark(d, sources=None)["outcome"] == "proposed"
+    assert mark(d, sources=None)["outcome"] == "rejected"
     assert d.store[1]["false_p"] is False
     d = FakeDojo([finding(1, severity)])
     result = mark(d)
@@ -495,7 +495,7 @@ def test_the_page_is_read_in_small_chunks():
     assert sizes == [8192]
 
 
-def test_a_slow_source_is_unreachable_and_the_claim_is_proposed(monkeypatch):
+def test_a_slow_source_is_unreachable_and_the_claim_is_rejected(monkeypatch):
     monkeypatch.setattr(evidence, "SOURCE_DEADLINE", 0.2)
     client, _ = http_with(FakeResponse(200, body(f"CWE-89 {Q_DOCKER}").encode(), {"Content-Type": "text/html"}), DripResponse(0.05))
     runner = evidence.Evidence(http=client, cache=evidence.FeedCache(None), offline=False)

@@ -1,10 +1,11 @@
 """Triage over the DefectDojo API: list findings compactly, classify, mark false positives (with a reason).
 
 Rules: the agent can mark a false positive only with a closed justification label, a verifiable file:line reason and
-evidence checks against public data (see `labsec.evidence`). A Critical/High claim is ACCEPTED without a human only when
-at least two fetched sources on different domains contain the quoted text and every automatic check is clean (D7);
-anything the evidence cannot settle is only PROPOSED until a human runs `approve-fp` in a terminal. The agent can revert
-its own marks and NEVER accepts a risk. Nothing here reads raw reports or prints descriptions/payloads.
+evidence checks against public data (see `labsec.evidence`). The mechanism always decides (D8): a claim is ACCEPTED (closed)
+when every automatic check is clean and, for Critical/High, enough fetched official sources hold it, and otherwise REJECTED
+(nothing written, the finding stays open and must be fixed). No new claim waits for a human: `approve-fp` / `reject-fp` only
+act on proposals that older versions left behind, as an optional manual override. The agent can revert its own marks and
+NEVER accepts a risk. Nothing here reads raw reports or prints descriptions/payloads.
 """
 
 from __future__ import annotations
@@ -328,25 +329,18 @@ def _sources_text(results, anchors=()) -> str:
     return " Evidence sources: " + " ".join(rows) + tail
 
 
-def _fp_note(kind: str, finding_id: int, *, justification, evidence_url, checks, review_by, clean, reasons=(), sources=(), auto=False, anchors=()) -> str:
+def _fp_note(finding_id: int, *, justification, evidence_url, checks, review_by, clean, sources=(), auto=False, anchors=(), strong=()) -> str:
     who = actor()
-    head = f"LabSecurity {_today()}: "
-    if kind == "proposed":
-        head += f"PROPOSED FALSE POSITIVE by the agent (needs a human: {'; '.join(reasons)})."
-    else:
-        head += "marked FALSE POSITIVE by the agent."
-        if auto:
-            head += f" AUTO-ACCEPTED without a human (Critical/High): {ev.assess_sources(sources)[1]}."
+    head = f"LabSecurity {_today()}: marked FALSE POSITIVE by the agent."
+    if auto:
+        head += f" AUTO-ACCEPTED without a human (Critical/High): {ev.assess_sources(sources, strong)[1]}."
     parts = [head, f"Actor: {who}.", f"OS user: {os_user()}.", f"Justification: {justification}."]
     if evidence_url:
         parts.append(f"Evidence URL: {evidence_url}.")
     parts.append(f"Checks: {_checks_text(checks)}.")
     parts.append(f"Review by: {review_by}.")
     parts.append(f"Reason: {clean}" + _sources_text(sources, anchors))
-    if kind == "proposed":
-        parts.append(f"Next: a human runs `labsec approve-fp {finding_id}` in a terminal, or `labsec reject-fp {finding_id} --note \"...\"`.")
-    else:
-        parts.append(f"Revert with: labsec unmark-fp {finding_id}")
+    parts.append(f"Revert with: labsec unmark-fp {finding_id}")
     return redact(" ".join(parts))
 
 
@@ -361,19 +355,25 @@ def mark_false_positive(
     topics=None,
     runner=None,
 ) -> dict:
-    """Check the claim against public data, then accept it, only propose it, or reject it (nothing written).
+    """Check the claim against public data and decide it: ACCEPTED (the finding is closed as a false positive) or REJECTED (nothing is
+    written; the finding stays open and must be fixed). Never proposed: no outcome waits for a human (D8). A finding that an older
+    version left as a proposal is simply decided again.
 
-    `sources` are (url, quote) pairs. A claim whose severity is not known to be Medium or lower is accepted only when every check
-    is clean and at least two sources from different organisations of the official-sources allowlist were fetched over https, show
-    their quote as a reader sees it, and mention an anchor of the finding (CWE, CVE/GHSA, rule id or a validated `topics` term);
-    Medium and below keep the rules of D3 (the sources, when given, are fetched and recorded)."""
+    `sources` are (url, quote) pairs. A claim whose severity is not known to be Medium or lower is accepted only when every check is
+    clean and at least two independence groups of the official-sources allowlist were fetched over https, show their quote as a reader
+    sees it, and mention an anchor of the finding near the quote: its CWE/CVE/GHSA id (strong path), or, when no source names it, a
+    validated `topics` term with at least three groups (topic path); a finding with no such id anchors by rule id or topic with two
+    groups. Medium and below are accepted on clean checks (the sources, when given, are fetched and recorded). A check that cannot
+    answer (offline, feed down) is not evidence: rejected with the reason "evidence unavailable, retry later"."""
     label = ev.validate_justification(justification)
     pairs = ev.validate_sources(sources)
     url = ev.validate_evidence_url(evidence_url, label, bool(pairs))
     clean = validate_reason(reason)
     finding = _load(dojo, finding_id)
     _refuse_if_risk_accepted(finding)
-    anchors = ev.finding_anchors(finding, ev.validate_topics(topics, finding))
+    topic_terms = ev.validate_topics(topics, finding)
+    anchors = ev.finding_anchors(finding, topic_terms)
+    strong = [a for a in anchors if ev.strong_anchor(a)]
     tags = finding.get("tags") or []
     extra = {"justification": label, "evidence_url": url, "reason": clean, "sources": [], "source_domains": [], "source_orgs": [], "source_groups": [], "anchors": anchors, "auto_accepted": False}
     if finding.get("false_p"):
@@ -381,44 +381,42 @@ def mark_false_positive(
         # A mark of ours without a recorded justification is legacy: it has no evidence behind it.
         legacy = TAG_FP in tags and _from_notes(_notes_of(dojo, finding_id))["justification"] is None
         return _result(dojo, finding, "mark-fp", False, outcome="already_false_positive", legacy=legacy, checks=[], review_by=None, **extra)
-    already_proposed = TAG_FP_PROPOSED in tags
-    if already_proposed and not pairs:
-        return _result(dojo, finding, "mark-fp", False, outcome="proposed", checks=[], review_by=None, reasons=[], **extra)
     runner = runner or ev.Evidence()
     checks = runner.check(dojo, finding, label, url)
     check_rows = [c.as_dict() for c in checks]
+
+    def rejected(decision, results=()):
+        # Nothing is written: a claim the evidence cannot hold leaves the finding exactly as it was (an old proposal keeps its tags).
+        shown = {**extra, "sources": [r.as_dict() for r in results], "source_domains": sorted({r.domain for r in results}),
+                 "source_orgs": sorted({r.org for r in results if r.org}), "source_groups": sorted({r.group or r.org for r in results if r.org})}
+        return _result(dojo, finding, "mark-fp", False, outcome="rejected", checks=check_rows, review_by=None, reasons=list(decision.reasons), transient=decision.transient, **shown)
+
+    early = ev.check_decision(checks)
+    if early:
+        # A check already contradicts or cannot settle the claim: nothing is worth fetching and nothing is sent.
+        return rejected(early)
+    results = runner.check_sources(pairs, anchors=anchors, topics=topic_terms) if pairs else []
+    decision = ev.decide(finding.get("severity"), checks, results, strong)
+    if decision.outcome == "rejected":
+        return rejected(decision, results)
     review_by = review_date()
-    if any(c.status == "rejected" for c in checks):
-        # Nothing contradicted by public data is worth fetching sources for: nothing is sent and nothing is written.
-        decision = ev.decide(finding.get("severity"), checks)
-        return _result(dojo, finding, "mark-fp", False, outcome="rejected", checks=check_rows, review_by=None, reasons=list(decision.reasons), **extra)
-    results = runner.check_sources(pairs, anchors=anchors) if pairs else []
-    decision = ev.decide(finding.get("severity"), checks, results)
     extra["sources"] = [r.as_dict() for r in results]
     extra["source_domains"] = sorted({r.domain for r in results})
     extra["source_orgs"] = sorted({r.org for r in results if r.org})
     extra["source_groups"] = sorted({r.group or r.org for r in results if r.org})
-    kind = "proposed" if decision.outcome == "proposed" else "accepted"
-    auto = kind == "accepted" and ev.needs_sources(finding.get("severity"))
+    auto = ev.needs_sources(finding.get("severity"))
     extra["auto_accepted"] = auto
     # Note first: a false positive without its reason would break "verifiable reason".
     dojo.add_note(
         finding_id,
-        _fp_note(kind, finding_id, justification=label, evidence_url=url, checks=checks, review_by=review_by, clean=clean, reasons=decision.reasons, sources=results, auto=auto, anchors=anchors),
+        _fp_note(finding_id, justification=label, evidence_url=url, checks=checks, review_by=review_by, clean=clean, sources=results, auto=auto, anchors=anchors, strong=strong),
     )
-    if kind == "proposed":
-        # Tags only: the finding stays active and blocking until a human approves it.
-        payload = {"tags": _tags_after(finding, add=[TAG_CONFIRM, TAG_FP_PROPOSED], remove=[TAG_TP, TAG_FP])}
-        if not already_proposed:
-            dojo.update_finding(finding_id, payload)
-        updated = {**finding, "tags": payload["tags"]}
-    else:
-        payload = {"false_p": True, "active": False, "tags": _tags_after(finding, add=[TAG_FP], remove=[TAG_TP, TAG_CONFIRM, TAG_FP_PROPOSED])}
-        if finding.get("verified"):
-            payload["verified"] = False  # DefectDojo rejects verified false positives
-        dojo.update_finding(finding_id, payload)
-        updated = {**finding, "false_p": True, "active": False, "tags": payload["tags"]}
-    return _result(dojo, updated, "mark-fp", True, outcome=kind, checks=check_rows, review_by=review_by, reasons=list(decision.reasons), **extra)
+    payload = {"false_p": True, "active": False, "tags": _tags_after(finding, add=[TAG_FP], remove=[TAG_TP, TAG_CONFIRM, TAG_FP_PROPOSED])}
+    if finding.get("verified"):
+        payload["verified"] = False  # DefectDojo rejects verified false positives
+    dojo.update_finding(finding_id, payload)
+    updated = {**finding, "false_p": True, "active": False, "tags": payload["tags"]}
+    return _result(dojo, updated, "mark-fp", True, outcome="accepted", checks=check_rows, review_by=review_by, reasons=[], **extra)
 
 
 def approve_false_positive(dojo: DojoClient, finding_id: int, who: str | None = None) -> dict:
@@ -454,13 +452,14 @@ def recheck_proposal(dojo: DojoClient, finding_id: int, runner=None) -> dict:
     label = ev.validate_justification(label)
     finding = _load(dojo, finding_id)
     checks = (runner or ev.Evidence()).check(dojo, finding, label, data["evidence_url"])
-    decision = ev.decide(finding.get("severity"), checks)
+    # Manual override: only a check that CONTRADICTS the claim refuses an approval; the person sees the other answers and decides.
+    contradicted = [f"{c.name}: {c.detail}" for c in checks if c.status == "rejected"]
     return {
         "finding": data["finding"],
         "justification": label,
-        "outcome": "rejected" if decision.outcome == "rejected" else "proposed",
+        "outcome": "rejected" if contradicted else "proposed",
         "checks": [c.as_dict() for c in checks],
-        "reasons": list(decision.reasons) if decision.outcome == "rejected" else [],
+        "reasons": contradicted,
     }
 
 
@@ -481,7 +480,7 @@ def render_recheck_refusal(recheck: dict) -> str:
         if check["status"] == "rejected":
             source = f" <{check['source']}>" if check.get("source") else ""
             lines.append(f"  {check['name']}: {check['detail']}{source}")
-    lines.append("nothing was changed in DefectDojo; run `labsec reject-fp <id> --note \"...\"` to withdraw the proposal")
+    lines.append("nothing was changed in DefectDojo; run `labsec reject-fp <id> --note \"...\"` to withdraw the old proposal")
     return "\n".join(lines)
 
 
@@ -554,16 +553,6 @@ def render_mark_text(result: dict) -> str:
     item = result["finding"]
     base = f"#{item['id']} {item['severity']} {where(item)} {item['title']}"
     action = result["action"]
-    if action == "mark-fp" and result.get("outcome") == "proposed" and result["changed"]:
-        lines = [f"PROPOSED false positive (needs a human): {base}", f"triage={item['triage']} | {item['url']}"]
-        lines.append("why: " + "; ".join(result.get("reasons") or ["a human must confirm"]))
-        for check in result.get("checks", []):
-            if check["status"] in ("needs_human", "unavailable"):
-                lines.append(f"check: {ev.Check(**check).line()}")
-        lines += [f"source: {_source_line(row)}" for row in result.get("sources", [])]
-        lines.append(f"justification: {result['justification']} | reason: {result['reason']}")
-        lines.append(f"still open and blocking: a human runs `labsec approve-fp {item['id']}` in a terminal, or `labsec reject-fp {item['id']} --note \"...\"`")
-        return "\n".join(lines)
     verbs = {
         "mark-fp": "marked FALSE POSITIVE",
         "unmark-fp": "false-positive mark REVERTED",
@@ -637,13 +626,15 @@ def render_proposal_text(data: dict) -> str:
 
 
 def render_rejected_text(result: dict) -> str:
+    """Why the claim was rejected, one line per failed rule, and what to do next. Nothing was written."""
     item = result["finding"]
     lines = [f"REJECTED false positive: #{item['id']} {item['severity']} {where(item)} {item['title']}"]
-    for check in result["checks"]:
-        if check["status"] == "rejected":
-            source = f" <{check['source']}>" if check.get("source") else ""
-            lines.append(f"  {check['name']}: {check['detail']}{source}")
-    lines.append("nothing was changed in DefectDojo")
+    lines += [f"  {reason}" for reason in result.get("reasons") or ["the evidence does not support the claim"]]
+    if result.get("transient"):
+        lines.append("nothing was changed in DefectDojo: no evidence contradicts the claim yet; retry `labsec mark-fp` when the public sources answer (the finding stays open and blocking until then)")
+    else:
+        lines.append("nothing was changed in DefectDojo: the finding stays open and blocking; fix the code, then re-run the scan "
+                     "(or, if the claim is really a false positive, retry `labsec mark-fp` with official --source/--quote pairs that back it)")
     return "\n".join(lines)
 
 

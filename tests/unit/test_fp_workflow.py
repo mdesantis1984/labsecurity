@@ -1,11 +1,11 @@
-"""D3 end to end over the fake DefectDojo: outcomes, approve-fp, reject-fp, fp-review, backward compatibility."""
+"""D3/D8 end to end over the fake DefectDojo: outcomes (accepted or rejected, never proposed), approve-fp and reject-fp as manual overrides of old proposals, fp-review, backward compatibility."""
 
 import copy
 import json
 import sys
 
 import pytest
-from fake_dojo import FakeDojo, finding
+from fake_dojo import FakeDojo, finding, seed_proposal
 from fake_http import FakeHttp, clean_evidence, epss_body, kev_feed, ok, osv_record
 
 from labsec import cli, commands, evidence, report, triage
@@ -141,52 +141,48 @@ def test_cli_already_false_positive_exits_0_and_says_so_in_json(cli_lab, capsys)
     assert code == 0 and data["outcome"] == "already_false_positive" and data["changed"] is False
 
 
-# ----------------------------------------------------------------------------- proposed
-def test_critical_and_high_are_only_proposed_and_keep_blocking():
+# ----------------------------------------------------------------------------- rejected: no sources, a check that cannot settle it
+def test_critical_and_high_without_sources_are_rejected_and_keep_blocking_untouched():
     d = lab(finding(1, "High", tags=[TAG_TP]))
+    before = copy.deepcopy(d.store)
     result = mark(d)
-    stored = d.store[1]
-    assert result["outcome"] == "proposed" and result["changed"] is True
-    assert stored["false_p"] is False and stored["active"] is True
-    assert TAG_CONFIRM in stored["tags"] and TAG_FP_PROPOSED in stored["tags"] and TAG_FP not in stored["tags"] and TAG_TP not in stored["tags"]
-    assert d.writes()[-1][2] == {"tags": stored["tags"]}  # tags only: false_p and active are never sent
-    assert [(m, p) for m, p, _ in d.writes()] == [("POST", "/api/v2/findings/1/notes/"), ("PATCH", "/api/v2/findings/1/")]
-    note = d.notes_store[1][0]["entry"]
-    assert "PROPOSED FALSE POSITIVE" in note and "labsec approve-fp 1" in note and "labsec reject-fp 1" in note and "severity High" in note
-    assert triage.reason_of(d, 1) == REASON
-    assert result["finding"]["triage"] == "to-confirm"
+    assert result["outcome"] == "rejected" and result["changed"] is False
+    assert d.store == before and d.writes() == [] and d.notes_store == {}
+    assert "not enough groups" in " ".join(result["reasons"]) and "severity High" in " ".join(result["reasons"])
+    assert result["finding"]["triage"] == "true-positive"
     assert triage.list_findings(d, "demo", view="blocking")["total"] == 1
 
 
-def test_a_proposal_is_idempotent():
+def test_a_rejected_claim_is_rejected_again_and_never_writes():
     d = lab(finding(1, "Critical"))
     mark(d)
     again = mark(d)
-    assert again["outcome"] == "proposed" and again["changed"] is False and len(d.notes_store[1]) == 1
+    assert again["outcome"] == "rejected" and again["changed"] is False and d.writes() == [] and d.notes_store == {}
 
 
 @pytest.mark.parametrize(
-    "routes, expected",
+    "routes, expected, transient",
     [
-        ({KEV: ok(kev_feed(CVE)), EPSS: ok(epss_body(CVE_2021_44228=0.01))}, "kev"),
-        ({KEV: ok(kev_feed("CVE-2020-0001")), EPSS: ok(epss_body(CVE_2021_44228=0.5))}, "epss"),
-        ({KEV: HttpError("down"), EPSS: ok(epss_body(CVE_2021_44228=0.01))}, "kev"),
+        ({KEV: ok(kev_feed(CVE)), EPSS: ok(epss_body(CVE_2021_44228=0.01))}, "kev", False),
+        ({KEV: ok(kev_feed("CVE-2020-0001")), EPSS: ok(epss_body(CVE_2021_44228=0.5))}, "epss", False),
+        ({KEV: HttpError("down"), EPSS: ok(epss_body(CVE_2021_44228=0.01))}, "kev", True),
     ],
 )
-def test_a_medium_finding_is_proposed_when_one_check_needs_a_human_or_is_unavailable(routes, expected):
+def test_a_medium_finding_is_rejected_when_one_check_cannot_settle_it(routes, expected, transient):
     d = lab(cve_finding())
     result = mark(d, runner=clean_evidence(routes))
-    assert result["outcome"] == "proposed" and d.store[1]["false_p"] is False
+    assert result["outcome"] == "rejected" and d.store[1]["false_p"] is False and d.writes() == []
     assert any(c["name"] == expected and c["status"] in ("needs_human", "unavailable") for c in result["checks"])
-    assert expected in d.notes_store[1][0]["entry"]
+    assert expected in " ".join(result["reasons"]) and result["reasons"][0].startswith("evidence unavailable, retry later") is transient
 
 
-def test_offline_proposes_even_a_medium_finding_without_any_request(monkeypatch):
+def test_offline_rejects_even_a_medium_finding_without_any_request(monkeypatch):
     monkeypatch.setenv("LABSEC_OFFLINE", "1")
     d = lab()
     runner = evidence.Evidence(http=FakeHttp(), cache=evidence.FeedCache(None))
     result = mark(d, runner=runner)
-    assert result["outcome"] == "proposed" and d.store[1]["false_p"] is False and runner.http.requests == []
+    assert result["outcome"] == "rejected" and d.writes() == [] and runner.http.requests == []
+    assert result["reasons"][0].startswith("evidence unavailable, retry later") and "offline" in " ".join(result["reasons"])
 
 
 # ----------------------------------------------------------------------------- rejected
@@ -243,13 +239,11 @@ def test_cli_accepted_prints_the_result_and_exits_0(cli_lab, capsys):
     assert cli_lab.store[1]["false_p"] is True
 
 
-def test_cli_proposed_prints_how_a_human_approves_and_exits_0(cli_lab, capsys):
+def test_cli_a_critical_or_high_without_sources_is_rejected_with_exit_2(cli_lab, capsys):
     code, out, err = run(capsys, "mark-fp", "2", "--reason", REASON, "--justification", "rule_misfire")
-    assert code == 0 and err == ""
-    assert out.splitlines()[0] == "PROPOSED false positive (needs a human): #2 High Api/Repo.cs:10 SQL built by concatenation"
-    assert "triage=to-confirm" in out and "why: severity High" in out
-    assert "labsec approve-fp 2" in out and "still open and blocking" in out
-    assert cli_lab.store[2]["false_p"] is False
+    assert code == 2 and out == ""
+    assert err.splitlines()[0] == "labsec: REJECTED false positive: #2 High Api/Repo.cs:10 SQL built by concatenation"
+    assert "not enough groups" in err and "approve-fp" not in err and cli_lab.store[2]["false_p"] is False and cli_lab.writes() == []
 
 
 def test_cli_rejected_exits_2_names_the_failed_check_and_its_source(cli_lab, capsys):
@@ -260,7 +254,7 @@ def test_cli_rejected_exits_2_names_the_failed_check_and_its_source(cli_lab, cap
     lines = err.splitlines()
     assert lines[0] == "labsec: REJECTED false positive: #3 Medium pom.xml CVE-2021-44228 log4j-core"
     assert any(line.startswith("  osv: ") and "2.14.1" in line and "https://osv.dev/vulnerability/CVE-2021-44228" in line for line in lines)
-    assert lines[-1] == "nothing was changed in DefectDojo"
+    assert lines[-1].startswith("nothing was changed in DefectDojo") and "fix the code" in lines[-1]
     assert cli_lab.writes() == [] and cli_lab.store == before
 
 
@@ -288,17 +282,17 @@ def test_cli_mark_fp_still_requires_a_reason(cli_lab, capsys):
     assert error.value.code == 2 and cli_lab.writes() == []
 
 
-def test_cli_offline_env_proposes(cli_lab, capsys, monkeypatch):
+def test_cli_offline_env_is_rejected_as_evidence_unavailable(cli_lab, capsys, monkeypatch):
     monkeypatch.setenv("LABSEC_OFFLINE", "1")
     cli_lab.holder["ev"] = evidence.Evidence(http=FakeHttp(), cache=evidence.FeedCache(None))
-    code, out, _ = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire")
-    assert code == 0 and out.startswith("PROPOSED false positive") and "offline" in out and cli_lab.store[1]["false_p"] is False
+    code, out, err = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire")
+    assert code == 2 and "evidence unavailable, retry later" in err and "offline" in err and cli_lab.store[1]["false_p"] is False
 
 
-# ----------------------------------------------------------------------------- approve-fp
+# ----------------------------------------------------------------------------- approve-fp (optional manual override of an old proposal)
 @pytest.fixture
 def proposed(cli_lab, capsys):
-    run(capsys, "mark-fp", "2", "--reason", REASON, "--justification", "rule_misfire")
+    seed_proposal(cli_lab, 2, reason=REASON, today=TODAY, review=REVIEW)
     return cli_lab
 
 
@@ -591,7 +585,7 @@ def test_a_proposed_false_positive_keeps_blocking_the_report_and_is_listed_to_co
     item = next(f for f in data["to_confirm"] if f["id"] == 2)
     assert item["proposed_fp"] is True
     text = report.render_markdown(data)
-    assert "labsec approve-fp 2" in text and "FP proposed" in text
+    assert "labsec approve-fp 2" in text and "old FP proposal" in text and "labsec mark-fp 2" in text
 
 
 def test_the_report_shows_justification_review_date_and_legacy_marks():
@@ -616,7 +610,7 @@ def test_legacy_marks_still_are_not_blocking_and_are_not_reopened_by_reading():
     assert d.store == before and d.writes() == []
 
 
-def test_the_labsec_tag_set_includes_the_proposal_tag():
+def test_the_labsec_tag_set_still_includes_the_proposal_tag_of_old_proposals():
     assert TAG_FP_PROPOSED == "labsec-fp-proposed" and TAG_FP_PROPOSED in triage.LABSEC_TAGS
 
 

@@ -129,3 +129,15 @@ class FakeDojo(DojoClient):
     # -- helpers for assertions
     def writes(self):
         return [c for c in self.calls if c[0] != "GET"]
+
+
+def seed_proposal(dojo, fid, reason="Api/Repo.cs:10 - the value is a compile-time constant, never user input", justification="rule_misfire", today="2026-11-29", review="2027-02-27"):
+    """An OLD proposal (written by a LabSecurity before D8): tags + the note `mark-fp` used to leave. mark-fp never creates one any more."""
+    stored = dojo.store[fid]
+    stored["tags"] = [t for t in stored["tags"] if t not in ("labsec-to-confirm", "labsec-fp-proposed")] + ["labsec-to-confirm", "labsec-fp-proposed"]
+    dojo.notes_store.setdefault(fid, []).append({
+        "id": len(dojo.notes_store.get(fid, [])) + 1,
+        "entry": (f"LabSecurity {today}: PROPOSED FALSE POSITIVE by the agent (needs a human: severity High: needs at least 2 sources). Actor: agent. "
+                  f"OS user: tester. Justification: {justification}. Checks: kev=not_applicable. Review by: {review}. Reason: {reason} "
+                  f"Next: a human runs `labsec approve-fp {fid}` in a terminal, or `labsec reject-fp {fid} --note \"...\"`."),
+    })

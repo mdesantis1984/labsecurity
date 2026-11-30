@@ -7,7 +7,7 @@ import copy
 import json
 
 import pytest
-from fake_dojo import FakeDojo, finding
+from fake_dojo import FakeDojo, finding, seed_proposal
 from fake_http import FakeHttp, clean_evidence, epss_body, kev_feed, ok, osv_record
 from test_evidence import FakeResponse, http_with
 
@@ -134,47 +134,47 @@ def test_a_quote_inside_a_script_comment_or_attribute_does_not_count():
 
 
 # ----------------------------------------------------------------------------- proposed (fail closed)
-def assert_proposed_and_still_blocking(d, result, *needles):
-    assert result["outcome"] == "proposed", result
+def assert_rejected_and_still_blocking(d, result, *needles):
+    """D8: a claim the evidence cannot hold is REJECTED: exit 2, nothing written, the finding stays open and blocking."""
+    assert result["outcome"] == "rejected" and result["changed"] is False, result
+    assert d.writes() == [] and d.notes_store == {}
     stored = d.store[1]
     assert stored["false_p"] is False and stored["active"] is True
-    assert TAG_CONFIRM in stored["tags"] and TAG_FP_PROPOSED in stored["tags"] and TAG_FP not in stored["tags"]
-    note = d.notes_store[1][0]["entry"]
-    assert "PROPOSED FALSE POSITIVE" in note and "labsec approve-fp 1" in note and "AUTO-ACCEPTED" not in note
+    assert TAG_FP not in stored["tags"] and TAG_FP_PROPOSED not in stored["tags"] and TAG_CONFIRM not in stored["tags"]
     for needle in needles:
-        assert needle in note + " ".join(result["reasons"]), needle
+        assert needle in " ".join(result["reasons"]), (needle, result["reasons"])
     assert triage.list_findings(d, "demo", view="blocking")["total"] == 1
 
 
-def test_the_same_registrable_domain_twice_counts_once_and_is_proposed():
+def test_the_same_registrable_domain_twice_counts_once_and_is_rejected():
     routes = {("GET", PYTHON): page(PAGE_PYTHON), ("GET", PYTHON_PEPS): page(PAGE_PYTHON)}
     d = lab()
     result = mark(d, sources=[(PYTHON, Q_PYTHON), (PYTHON_PEPS, Q_PYTHON)], routes=routes)
-    assert_proposed_and_still_blocking(d, result, "python.org", "distinct")
+    assert_rejected_and_still_blocking(d, result, "python.org", "distinct")
     assert result["source_domains"] == ["python.org"]
 
 
-def test_the_same_url_twice_is_one_domain_and_proposed():
+def test_the_same_url_twice_is_one_domain_and_rejected():
     d = lab()
     result = mark(d, sources=[(PYTHON, Q_PYTHON), (PYTHON, Q_PYTHON)])
-    assert_proposed_and_still_blocking(d, result, "distinct")
+    assert_rejected_and_still_blocking(d, result, "distinct")
 
 
-def test_a_single_source_is_proposed():
+def test_a_single_source_is_rejected():
     d = lab()
-    assert_proposed_and_still_blocking(d, mark(d, sources=[(PYTHON, Q_PYTHON)]), "2")
+    assert_rejected_and_still_blocking(d, mark(d, sources=[(PYTHON, Q_PYTHON)]), "2")
 
 
-def test_no_sources_keeps_the_old_behaviour_a_critical_or_high_is_proposed():
+def test_no_sources_for_a_critical_or_high_is_rejected():
     d = lab()
-    assert_proposed_and_still_blocking(d, mark(d, sources=None), "severity High")
+    assert_rejected_and_still_blocking(d, mark(d, sources=None), "severity High")
     assert mark(d, sources=None)["sources"] == []
 
 
-def test_one_quote_missing_is_proposed_and_the_note_says_which():
+def test_one_quote_missing_is_rejected_and_the_reason_says_which():
     d = lab()
     result = mark(d, sources=[(PYTHON, Q_PYTHON), (DOCKER, "A sentence that is not on that page at all")])
-    assert_proposed_and_still_blocking(d, result, DOCKER, "quote_missing", "A sentence that is not on that page at all")
+    assert_rejected_and_still_blocking(d, result, DOCKER, "quote_missing")
     assert [s["status"] for s in result["sources"]] == ["verified", "quote_missing"]
 
 
@@ -183,10 +183,10 @@ def test_one_quote_missing_is_proposed_and_the_note_says_which():
     [(page("gone", 404), "http_error"), (page("oops", 500), "http_error"), (HttpError("docs.docker.com unreachable (Timeout)"), "unreachable"),
      (evidence.HttpRefused("docs.docker.com resolves to a non-public address"), "refused"), (Response(200, text=None), "unreadable")],
 )
-def test_an_unreachable_or_non_2xx_source_is_proposed(bad, status):
+def test_an_unreachable_or_non_2xx_source_is_rejected(bad, status):
     d = lab()
     result = mark(d, routes=sources_routes({("GET", DOCKER): bad}))
-    assert_proposed_and_still_blocking(d, result, DOCKER, status)
+    assert_rejected_and_still_blocking(d, result, DOCKER, status)
     assert result["sources"][1]["status"] == status
 
 
@@ -194,7 +194,7 @@ def test_a_redirect_to_another_domain_is_not_the_cited_source():
     d = lab()
     moved = Response(200, text=PAGE_DOCKER, url="https://evil.example.net/copy")
     result = mark(d, routes=sources_routes({("GET", DOCKER): moved}))
-    assert_proposed_and_still_blocking(d, result, "redirected")
+    assert_rejected_and_still_blocking(d, result, "redirected")
 
 
 def test_a_redirect_inside_the_same_organisation_is_fine():
@@ -207,7 +207,7 @@ def test_every_supplied_source_must_verify_not_just_two_of_them():
     third = "https://owasp.org/www-community/attacks/x"
     d = lab()
     result = mark(d, sources=GOOD + [(third, "this sentence is not at the third source")], routes=sources_routes({("GET", third): page("empty")}))
-    assert_proposed_and_still_blocking(d, result, third)
+    assert_rejected_and_still_blocking(d, result, third)
 
 
 def test_offline_makes_every_source_unanswerable_and_sends_nothing(monkeypatch):
@@ -215,30 +215,29 @@ def test_offline_makes_every_source_unanswerable_and_sends_nothing(monkeypatch):
     runner = evidence.Evidence(http=FakeHttp(sources_routes()), cache=evidence.FeedCache(None))
     d = lab()
     result = mark(d, runner=runner)
-    assert_proposed_and_still_blocking(d, result, "offline")
-    assert runner.http.requests == [] and {s["status"] for s in result["sources"]} == {"unavailable"}
+    assert_rejected_and_still_blocking(d, result, "offline", "evidence unavailable, retry later")
+    assert runner.http.requests == [] and result["sources"] == []
 
 
 def test_a_kev_hit_is_never_accepted_even_with_perfect_sources():
     d = cve_lab("Critical")
     routes = good_feeds({KEV: ok(kev_feed(CVE))})
     result = mark(d, runner=clean_evidence(routes))
-    assert result["outcome"] == "proposed" and d.store[1]["false_p"] is False
+    assert result["outcome"] == "rejected" and d.store[1]["false_p"] is False and d.notes_store == {}
     assert any(c["name"] == "kev" and c["status"] == "needs_human" for c in result["checks"])
-    assert "AUTO-ACCEPTED" not in d.notes_store[1][0]["entry"]
 
 
 def test_a_high_epss_is_never_accepted_even_with_perfect_sources():
     d = cve_lab()
     result = mark(d, runner=clean_evidence(good_feeds({EPSS: ok(epss_body(CVE_2021_44228=0.5))})))
-    assert result["outcome"] == "proposed" and d.store[1]["false_p"] is False
+    assert result["outcome"] == "rejected" and d.store[1]["false_p"] is False
     assert any(c["name"] == "epss" and c["status"] == "needs_human" for c in result["checks"])
 
 
 def test_an_unanswered_check_is_never_accepted_even_with_perfect_sources():
     d = cve_lab()
     result = mark(d, runner=clean_evidence(good_feeds({KEV: HttpError("down")})))
-    assert result["outcome"] == "proposed" and d.store[1]["false_p"] is False
+    assert result["outcome"] == "rejected" and d.store[1]["false_p"] is False and result["reasons"][0].startswith("evidence unavailable, retry later")
 
 
 def test_an_osv_contradiction_is_rejected_and_writes_nothing_even_with_perfect_sources():
@@ -311,35 +310,28 @@ def test_a_medium_keeps_todays_rule_and_a_failing_source_is_only_recorded():
     assert "quote_missing" in d.notes_store[1][0]["entry"]
 
 
-def test_a_proposed_high_is_upgraded_when_the_agent_comes_back_with_verified_sources():
+def test_an_old_proposal_is_decided_again_and_accepted_when_the_agent_comes_back_with_verified_sources():
     d = lab()
-    assert mark(d, sources=None)["outcome"] == "proposed"
+    seed_proposal(d, 1)
     result = mark(d)
     assert result["outcome"] == "accepted" and result["changed"] is True
     stored = d.store[1]
     assert stored["false_p"] is True and TAG_FP in stored["tags"] and TAG_FP_PROPOSED not in stored["tags"] and TAG_CONFIRM not in stored["tags"]
 
 
-def test_a_proposed_high_retried_with_failing_sources_stays_proposed_and_records_the_attempt():
+def test_an_old_proposal_retried_with_failing_sources_is_rejected_and_stays_as_it_was():
     d = lab()
-    mark(d, sources=None)
+    seed_proposal(d, 1)
+    before, notes = copy.deepcopy(d.store), copy.deepcopy(d.notes_store)
     result = mark(d, sources=[(PYTHON, Q_PYTHON)])
-    assert result["outcome"] == "proposed" and d.store[1]["false_p"] is False and TAG_FP_PROPOSED in d.store[1]["tags"]
-    assert PYTHON in d.notes_store[1][-1]["entry"]
+    assert result["outcome"] == "rejected" and d.store == before and d.notes_store == notes and TAG_FP_PROPOSED in d.store[1]["tags"]
 
 
-def test_a_proposed_high_retried_without_sources_is_still_idempotent():
+def test_the_note_of_an_old_proposal_still_feeds_approve_fp():
     d = lab()
-    mark(d, sources=None)
-    again = mark(d, sources=None)
-    assert again["outcome"] == "proposed" and again["changed"] is False and len(d.notes_store[1]) == 1
-
-
-def test_the_note_of_a_proposal_with_sources_still_feeds_approve_fp():
-    d = lab()
-    mark(d, sources=[(PYTHON, Q_PYTHON)])
+    seed_proposal(d, 1)
     data = triage.proposal(d, 1)
-    assert data["justification"] == "rule_misfire" and data["reason"] == REASON and data["review_by"] == "2027-02-27"
+    assert data["justification"] == "rule_misfire" and data["review_by"] == "2027-02-27"
     approved = triage.approve_false_positive(d, 1, "marco")
     assert approved["changed"] is True and d.store[1]["false_p"] is True
 
@@ -350,7 +342,7 @@ def test_fp_review_lists_the_auto_accepted_critical_and_high_with_their_sources(
     runner = clean_evidence(sources_routes())
     triage.mark_false_positive(d, 1, REASON, justification="rule_misfire", sources=GOOD, runner=runner)
     triage.mark_false_positive(d, 2, "a.cs:3 - generated by the framework, never edited by hand", justification="generated_code", runner=runner)
-    triage.mark_false_positive(d, 3, "b.cs:4 - only used by the tests of the project", justification="test_only", runner=runner)  # proposed
+    triage.mark_false_positive(d, 3, "b.cs:4 - only used by the tests of the project", justification="test_only", runner=runner)  # rejected: no sources
     data = triage.fp_review(d)
     assert [i["id"] for i in data["auto_accepted"]] == [1]
     item = data["auto_accepted"][0]
@@ -359,10 +351,10 @@ def test_fp_review_lists_the_auto_accepted_critical_and_high_with_their_sources(
     assert "1 auto-accepted Critical/High" in text and f"#1 High" in text and PYTHON in text and DOCKER in text and "labsec unmark-fp 1" in text
 
 
-def test_a_proposed_then_auto_accepted_high_keeps_the_newest_note_when_defectdojo_lists_the_newest_first():
+def test_an_old_proposal_then_auto_accepted_keeps_the_newest_note_when_defectdojo_lists_the_newest_first():
     # Seen live: DefectDojo returns the notes newest first, so the older PROPOSED note must not hide the AUTO-ACCEPTED one.
     d = lab()
-    assert mark(d, sources=None)["outcome"] == "proposed"
+    seed_proposal(d, 1)
     assert mark(d)["outcome"] == "accepted"
     assert [n["id"] for n in d.notes(1)] == [2, 1]
     record = triage.fp_record(d, 1)
@@ -372,9 +364,9 @@ def test_a_proposed_then_auto_accepted_high_keeps_the_newest_note_when_defectdoj
     assert [i["id"] for i in data["auto_accepted"]] == [1] and data["auto_accepted"][0]["sources"] == [PYTHON, DOCKER]
 
 
-def test_fp_review_lists_nothing_auto_accepted_for_a_human_approval():
+def test_fp_review_lists_nothing_auto_accepted_for_a_manual_approval_of_an_old_proposal():
     d = lab()
-    mark(d, sources=None)
+    seed_proposal(d, 1)
     triage.approve_false_positive(d, 1, "marco")
     assert triage.fp_review(d)["auto_accepted"] == []
 
@@ -410,7 +402,7 @@ def test_a_user_content_hosting_platform_cannot_be_a_source():
     blog = "https://someone.github.io/post"
     quote = "a blog post that says the same thing here"
     result = mark(d, sources=[(PYTHON, Q_PYTHON), (blog, quote)], routes={("GET", PYTHON): page(PAGE_PYTHON), ("GET", blog): page(quote)})
-    assert result["outcome"] == "proposed" and "anyone can publish" in " ".join(result["reasons"])
+    assert result["outcome"] == "rejected" and "anyone can publish" in " ".join(result["reasons"])
     assert result["sources"][1]["status"] == "refused"
 
 
@@ -476,10 +468,10 @@ def test_cli_json_has_sources_and_domains_and_the_same_outcome_contract(cli_lab,
     assert [s["url"] for s in data["sources"]] == [PYTHON, DOCKER] and data["source_domains"] == ["docker.com", "python.org"]
 
 
-def test_cli_proposed_names_the_failing_source_and_exits_0(cli_lab, capsys):
+def test_cli_rejected_names_the_failing_source_and_exits_2(cli_lab, capsys):
     cli_lab.holder["ev"] = clean_evidence(sources_routes({("GET", DOCKER): page("", 404)}))
     code, out, err = run(capsys, *mark_args(1, *PAIRS))
-    assert code == 0 and out.startswith("PROPOSED false positive (needs a human)") and f"source: {DOCKER} (docker.com) http_error" in out
+    assert code == 2 and err.startswith("labsec: REJECTED false positive") and f"{DOCKER}" in err and "http_error" in err
     assert cli_lab.store[1]["false_p"] is False
 
 

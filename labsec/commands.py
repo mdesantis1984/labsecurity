@@ -30,7 +30,7 @@ examples:
   labsec report my-app --pr-body                    counts and links for a PR description
   labsec mark-fp 123 --justification rule_misfire --reason "Api/Repo.cs:42 - the value is a compile-time constant"
   labsec mark-fp 123 --justification rule_misfire --reason "..." --source https://docs.python.org/... --quote "exact text" --source https://docs.docker.com/... --quote "exact text"
-  labsec approve-fp 123                             a HUMAN, in a terminal: turns a proposed false positive into one
+  labsec approve-fp 123                             optional manual override, in a terminal: only for a proposal an older version left behind
   labsec fp-review my-app                           past review date, legacy marks, auto-accepted Critical/High
   labsec mark 124 --true-positive                   confirmed against the real code
   labsec tasks my-app --out my-app/odd/tasks/security-findings.md
@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "(never inside the scanned repository or LabSecurity's repository)")
     p.add_argument("--no-save", action="store_true", help="print only; write no report files")
 
-    p = add("mark-fp", "claim a false positive: checked against public data, then accepted, proposed or rejected", project=False)
+    p = add("mark-fp", "claim a false positive: checked against public data and decided at once: accepted or rejected (exit 2, nothing written)", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
     p.add_argument("--justification", metavar="LABEL",
                    help="required: why it is a false positive, one of: " + ", ".join(evidence.JUSTIFICATIONS)
@@ -92,25 +92,27 @@ def build_parser() -> argparse.ArgumentParser:
                    help="https page of an OFFICIAL source that backs the claim (only hosts of config/fp-sources.toml count: "
                         "docs.python.org, docs.docker.com, owasp.org, cwe.mitre.org, ...; exact hosts, never forums, Q&A, playgrounds "
                         "or mailing lists); repeat it, each followed by its --quote. "
-                        "A Critical/High (or unknown-severity) false positive is accepted without a human only with at least 2 "
+                        "A Critical/High (or unknown-severity) false positive is accepted only with at least 2 "
                         "sources from different independence groups (docs.python.org and peps.python.org are one; NVD, cve.org and "
                         "MITRE are one; OSV and OpenSSF are one), each fetched with a 2xx answer (not through LABSEC_EVIDENCE_PROXY), "
                         "showing its quote as a reader sees it (not hidden, not negated anywhere in its sentence, not echoed by the "
                         "URL, not the same quote twice) and mentioning an anchor of the finding within 500 characters of the quote "
-                        "(its CWE or CVE/GHSA id, required when it has one; else a rule id or a --topic), "
-                        "and clean automatic checks. Evidence-based, not a security boundary")
+                        "(its CWE or CVE/GHSA id; or, when no source names it, a --topic and then at least 3 groups; a finding with "
+                        "no such id: a rule id or a --topic and 2 groups), and clean automatic checks. Otherwise the claim is "
+                        "rejected (exit 2, nothing written) with the rule that failed: fix the code. Evidence-based, not a security boundary")
     p.add_argument("--quote", action="append", metavar="TEXT",
                    help="the exact sentence (20 to 400 characters) the page of the matching --source contains; tags, "
                         "entities, case and spacing are ignored when it is looked up")
     p.add_argument("--topic", action="append", metavar="TERM",
-                   help="ONLY for a finding with no CWE, CVE or GHSA id (refused otherwise): one word (6+ characters, not a generic "
-                        "one such as security, docker or command) that is a whole word of the finding's title, description or rule "
-                        "id; every counted source page must contain it (or the rule id) near its quote; repeatable")
+                   help="the topic path: one word (6+ characters, not a generic one such as security, docker or command) that is a "
+                        "whole word of the finding's title, description or rule id; every counted source page must contain it near "
+                        "its quote. For a finding with a CWE, CVE or GHSA id that no source names near its quote this needs at least "
+                        "3 groups; for a finding without one, 2; repeatable")
 
-    p = add("approve-fp", "HUMAN ONLY: approve a proposed false positive (needs an interactive terminal)", project=False)
+    p = add("approve-fp", "optional manual override: approve a proposal an older version left behind (a person, in an interactive terminal)", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
 
-    p = add("reject-fp", "withdraw a proposed false positive; the finding stays open and to confirm", project=False)
+    p = add("reject-fp", "withdraw an old proposed false positive; the finding stays open and to confirm", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
     p.add_argument("--note", required=True, help="why the proposal is withdrawn")
 
