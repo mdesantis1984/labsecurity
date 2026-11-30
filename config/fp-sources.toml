@@ -127,7 +127,8 @@ hosts = ["docs.sonarsource.com", "rules.sonarsource.com"]
 
 [[source]]
 org = "Semgrep, Inc."
-hosts = ["semgrep.dev"]
+hosts = ["semgrep.dev", "docs.semgrep.dev"]
+# The documentation moved to docs.semgrep.dev (semgrep.dev/docs/ redirects there).
 # semgrep.dev also serves user-made playground snippets (/s/), registry rules anyone publishes (/r/, /p/) and organisation pages.
 deny_paths = ["/s/", "/p/", "/orgs/", "/registry", "/blog/"]
 

@@ -89,7 +89,7 @@ human** only when all of this holds; otherwise it is `rejected` with the rule th
 1. **At least two official sources from different independence groups (three on the topic path, rule 2)**, each given as a pair
    `--source <https url> --quote "<exact text>"` (repeat the pair; the i-th `--quote` belongs to the i-th `--source`; at most
    5 pairs, a quote is 20 to 400 characters). "Official" means the host is in the reviewed allowlist
-   [`config/fp-sources.toml`](../config/fp-sources.toml) (37 hosts in 26 entries: the Python, Docker, OWASP, MITRE, NIST, CISA,
+   [`config/fp-sources.toml`](../config/fp-sources.toml) (38 hosts in 26 entries: the Python, Docker, OWASP, MITRE, NIST, CISA,
    GitHub, Microsoft, Mozilla, Kubernetes... documentation; the organisation is a field of every entry). **A host matches by its
    exact name**: `docs.python.org` yes, `a.docs.python.org`, `evil-python.org` and `docs.python.org.evil.com` no, and
    `www.cisa.gov` is a separate line from `cisa.gov`. An entry covers its subdomains only if it sets `subdomains = true` with a

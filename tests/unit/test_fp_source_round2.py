@@ -505,3 +505,10 @@ def test_the_triage_doc_states_the_exact_host_and_entry_count_of_the_allowlist_f
     assert f"{hosts} hosts in {len(raw['source'])} entries" in text
     for needle in ("exact name", "deny_paths", "500", "TOPIC_STOPLIST", "proxied", "CVE registry", "OSV and OpenSSF", "anywhere in the same sentence", "CSS class"):
         assert needle in text, needle
+
+
+def test_semgrep_docs_moved_to_docs_semgrep_dev_and_count_as_semgrep_with_the_same_denied_paths():
+    # semgrep.dev/docs/... now redirects to docs.semgrep.dev; the redirect is checked per hop, so the new host must be listed itself.
+    allowed = evidence.load_allowlist()
+    assert allowed.org_of("docs.semgrep.dev", "/docs/contributing/contributing-to-semgrep-rules-repository") == allowed.org_of("semgrep.dev", "/docs/") == "Semgrep, Inc."
+    assert allowed.org_of("docs.semgrep.dev", "/s/abc") is None and allowed.org_of("docs.semgrep.dev", "/blog/x") is None
