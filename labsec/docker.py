@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -37,6 +38,17 @@ class RunResult:
 
     def tail(self, lines: int = 12) -> str:
         return "\n".join(self.output.strip().splitlines()[-lines:])
+
+
+# A docker image reference: name[:tag][@digest]. It never starts with '-', so it cannot be read as an option.
+IMAGE_REFERENCE = re.compile(r"^[a-z0-9][a-z0-9._/:-]*(@sha256:[a-f0-9]{64})?$")
+
+
+def image_reference(name: str) -> str:
+    """`name` when it is a docker image reference; anything else (tampered compose output, a future unchecked caller) fails closed."""
+    if not IMAGE_REFERENCE.match(name or ""):
+        raise RuntimeError(f"not a docker image reference: {name!r}")
+    return name
 
 
 class Compose:
@@ -159,7 +171,11 @@ class Compose:
         )
         if proc.returncode != 0:
             raise RuntimeError(redact(proc.stderr.strip()) or "docker compose config failed")
-        return sorted(set(proc.stdout.split()))
+        return sorted({image_reference(name) for name in proc.stdout.split()})
 
     def image_present(self, image: str) -> bool:
-        return subprocess.run([host_executable("docker"), "image", "inspect", image], capture_output=True, check=False).returncode == 0
+        argv = [host_executable("docker"), "image", "inspect", "--", image_reference(image)]
+        try:
+            return subprocess.run(argv, capture_output=True, check=False, timeout=60).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False  # a daemon that does not answer cannot vouch for the image

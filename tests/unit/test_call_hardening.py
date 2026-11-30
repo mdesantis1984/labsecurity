@@ -100,9 +100,31 @@ def test_compose_without_docker_fails_clearly(monkeypatch, tmp_path):
 def test_image_present_runs_the_absolute_docker(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(shutil, "which", lambda name: f"/opt/bin/{name}")
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: seen.append((cmd, kw.get("timeout"))) or subprocess.CompletedProcess(cmd, 0))
     assert _compose(tmp_path).image_present("x:1") is True
-    assert seen == [["/opt/bin/docker", "image", "inspect", "x:1"]]
+    # `--` ends the options, so no name can be read as one; a hung daemon cannot block --doctor forever.
+    assert seen == [(["/opt/bin/docker", "image", "inspect", "--", "x:1"], 60)]
+
+
+@pytest.mark.parametrize("bad", ["-x", "--format={{.Id}}", "a b", "", "x;id"])
+def test_image_names_that_are_not_docker_references_fail_closed(monkeypatch, tmp_path, bad):
+    seen = []
+    monkeypatch.setattr(shutil, "which", lambda name: f"/opt/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout=f"ok:1\n{bad}\n", stderr=""))
+    with pytest.raises(RuntimeError, match="not a docker image reference"):
+        _compose(tmp_path).image_present(bad)
+    if bad and " " not in bad:  # `images()` splits on whitespace, so "a b" is two valid names there
+        with pytest.raises(RuntimeError, match="not a docker image reference"):
+            _compose(tmp_path).images()
+    assert all("inspect" not in c for c in seen)
+
+
+def test_a_hung_docker_counts_as_a_missing_image(monkeypatch, tmp_path):
+    monkeypatch.setattr(shutil, "which", lambda name: f"/opt/bin/{name}")
+    def hang(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+    monkeypatch.setattr(subprocess, "run", hang)
+    assert _compose(tmp_path).image_present("x:1") is False
 
 
 def test_sync_work_copy_uses_absolute_rsync_and_double_dash(monkeypatch, tmp_path):
