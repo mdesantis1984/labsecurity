@@ -329,10 +329,30 @@ def _sources_text(results, anchors=()) -> str:
     return " Evidence sources: " + " ".join(rows) + tail
 
 
-def _fp_note(finding_id: int, *, justification, evidence_url, checks, review_by, clean, sources=(), auto=False, anchors=(), strong=()) -> str:
+def _plain(text: str) -> str:
+    """Judgment text goes into a note that `_from_notes` parses: no brackets (they could fake a source row) and no double quotes."""
+    return " ".join(str(text).replace("[", "(").replace("]", ")").replace('"', "'").split())
+
+
+def _judgment_text(record) -> str:
+    """The whole judgment record as text for the DefectDojo note: both judges, whether they agree, the coordinator, the code evidence."""
+    judges = " ".join(
+        f'Judge {i} "{_plain(j.name)}" verdict {j.verdict}; checked {", ".join(map(_plain, j.checked))}; rationale: "{_plain(j.rationale)}".'
+        for i, j in enumerate(record.judges, 1)
+    )
+    return (f" Judgment record ({record.agreement}): {judges} Coordinator decision {record.decision}; rationale: \"{_plain(record.rationale)}\"."
+            f" Code evidence: {', '.join(map(_plain, record.code_evidence))}.")
+
+
+def _fp_note(finding_id: int, *, justification, evidence_url, checks, review_by, clean, sources=(), auto=False, anchors=(), strong=(), judgment=None, judged=False, shortfall="") -> str:
+    """`judged`: the coordinator's record settled a claim the automatic rules left short (the note starts with JUDGMENT-ACCEPTED); a
+    `judgment` with `judged` False was only recorded next to an automatic acceptance."""
     who = actor()
     head = f"LabSecurity {_today()}: marked FALSE POSITIVE by the agent."
-    if auto:
+    if judged:
+        head = (f"JUDGMENT-ACCEPTED ({judgment.agreement}) {head} The coordinator decided with two judgment records, not a person: the automatic "
+                f"rules fell short ({shortfall}).")
+    elif auto:
         head += f" AUTO-ACCEPTED without a human (Critical/High): {ev.assess_sources(sources, strong)[1]}."
     parts = [head, f"Actor: {who}.", f"OS user: {os_user()}.", f"Justification: {justification}."]
     if evidence_url:
@@ -341,7 +361,10 @@ def _fp_note(finding_id: int, *, justification, evidence_url, checks, review_by,
     parts.append(f"Review by: {review_by}.")
     parts.append(f"Reason: {clean}" + _sources_text(sources, anchors))
     parts.append(f"Revert with: labsec unmark-fp {finding_id}")
-    return redact(" ".join(parts))
+    text = " ".join(parts)
+    if judgment is not None:
+        text += _judgment_text(judgment)
+    return redact(text)
 
 
 def mark_false_positive(
@@ -353,6 +376,7 @@ def mark_false_positive(
     evidence_url: str | None = None,
     sources=None,
     topics=None,
+    judgment=None,
     runner=None,
 ) -> dict:
     """Check the claim against public data and decide it: ACCEPTED (the finding is closed as a false positive) or REJECTED (nothing is
@@ -363,25 +387,42 @@ def mark_false_positive(
     clean and at least two independence groups of the official-sources allowlist were fetched over https, show their quote as a reader
     sees it, and mention an anchor of the finding near the quote: its CWE/CVE/GHSA id (strong path), or, when no source names it, a
     validated `topics` term with at least three groups (topic path); a finding with no such id anchors by rule id or topic with two
-    groups. Medium and below are accepted on clean checks (the sources, when given, are fetched and recorded). A check that cannot
-    answer (offline, feed down) is not evidence: rejected with the reason "evidence unavailable, retry later"."""
+    groups. Medium, Low and Info are accepted on clean checks and at least ONE verified official source (nothing is closed with zero
+    internet evidence). A check that cannot answer (offline, feed down) is not evidence: rejected with the reason "evidence unavailable,
+    retry later".
+
+    `judgment` (D9, a `labsec.judgment.Judgment`): the coordinator's record after two blind judges. Its evidence pairs are fetched together
+    with `sources`. A coordinator "reject" rejects at once. Otherwise the checks and sources decide as always; when that decision accepts, the
+    record is only recorded in the note; when it rejects ONLY because the verified sources are insufficient (see `ev.judgment_decision`), the
+    coordinator's accept stands (JUDGMENT-ACCEPTED). A check (KEV, EPSS, OSV, a verified secret, unavailable) is never overridden."""
     label = ev.validate_justification(justification)
     pairs = ev.validate_sources(sources)
-    url = ev.validate_evidence_url(evidence_url, label, bool(pairs))
+    url = ev.validate_evidence_url(evidence_url, label, bool(pairs) or judgment is not None)
     clean = validate_reason(reason)
     finding = _load(dojo, finding_id)
     _refuse_if_risk_accepted(finding)
+    if judgment is not None:
+        judgment.check_finding(finding)
+    all_pairs = pairs + (list(judgment.evidence) if judgment is not None else [])
     topic_terms = ev.validate_topics(topics, finding)
     anchors = ev.finding_anchors(finding, topic_terms)
     strong = [a for a in anchors if ev.strong_anchor(a)]
     tags = finding.get("tags") or []
-    extra = {"justification": label, "evidence_url": url, "reason": clean, "sources": [], "source_domains": [], "source_orgs": [], "source_groups": [], "anchors": anchors, "auto_accepted": False}
+    extra = {"justification": label, "evidence_url": url, "reason": clean, "sources": [], "source_domains": [], "source_orgs": [], "source_groups": [], "anchors": anchors, "auto_accepted": False,
+             "judgment_accepted": False, "judgment_recorded": False, "judges_agree": judgment.unanimous if judgment is not None else None}
+    if judgment is not None:
+        extra["judgment"] = judgment.as_summary()
     if finding.get("false_p"):
         # Already a false positive (by LabSecurity, a legacy mark or a person in the UI): nothing is written or queried.
         # A mark of ours without a recorded justification is legacy: it has no evidence behind it.
         legacy = TAG_FP in tags and _from_notes(_notes_of(dojo, finding_id))["justification"] is None
         return _result(dojo, finding, "mark-fp", False, outcome="already_false_positive", legacy=legacy, checks=[], review_by=None, **extra)
     runner = runner or ev.Evidence()
+    check_rows: list[dict] = []
+    if judgment is not None and judgment.decision == "reject":
+        # The coordinator itself refuses the claim: nothing is fetched, nothing is written.
+        reason = f"coordinator rejected: {redact(judgment.rationale)}"
+        return _result(dojo, finding, "mark-fp", False, outcome="rejected", checks=[], review_by=None, reasons=[reason], transient=False, **extra)
     checks = runner.check(dojo, finding, label, url)
     check_rows = [c.as_dict() for c in checks]
 
@@ -393,10 +434,17 @@ def mark_false_positive(
 
     early = ev.check_decision(checks)
     if early:
-        # A check already contradicts or cannot settle the claim: nothing is worth fetching and nothing is sent.
+        # A check already contradicts or cannot settle the claim: nothing is worth fetching and nothing is sent. A judgment never overrides it.
         return rejected(early)
-    results = runner.check_sources(pairs, anchors=anchors, topics=topic_terms) if pairs else []
+    results = runner.check_sources(all_pairs, anchors=anchors, topics=topic_terms) if all_pairs else []
     decision = ev.decide(finding.get("severity"), checks, results, strong)
+    judged, shortfall = False, ""
+    if decision.outcome == "rejected" and judgment is not None:
+        settled = ev.judgment_decision(decision, results)
+        if settled.outcome == "accepted":
+            judged, shortfall, decision = True, "; ".join(decision.reasons), settled
+        else:
+            decision = settled
     if decision.outcome == "rejected":
         return rejected(decision, results)
     review_by = review_date()
@@ -404,12 +452,15 @@ def mark_false_positive(
     extra["source_domains"] = sorted({r.domain for r in results})
     extra["source_orgs"] = sorted({r.org for r in results if r.org})
     extra["source_groups"] = sorted({r.group or r.org for r in results if r.org})
-    auto = ev.needs_sources(finding.get("severity"))
+    auto = ev.needs_sources(finding.get("severity")) and not judged
     extra["auto_accepted"] = auto
+    extra["judgment_accepted"] = judged
+    extra["judgment_recorded"] = judgment is not None
     # Note first: a false positive without its reason would break "verifiable reason".
     dojo.add_note(
         finding_id,
-        _fp_note(finding_id, justification=label, evidence_url=url, checks=checks, review_by=review_by, clean=clean, sources=results, auto=auto, anchors=anchors, strong=strong),
+        _fp_note(finding_id, justification=label, evidence_url=url, checks=checks, review_by=review_by, clean=clean, sources=results, auto=auto, anchors=anchors,
+                 strong=strong, judgment=judgment, judged=judged, shortfall=shortfall),
     )
     payload = {"false_p": True, "active": False, "tags": _tags_after(finding, add=[TAG_FP], remove=[TAG_TP, TAG_CONFIRM, TAG_FP_PROPOSED])}
     if finding.get("verified"):
@@ -581,6 +632,9 @@ def render_mark_text(result: dict) -> str:
     verb = verbs[action] if result["changed"] else f"no change ({verbs[action]} already applied)"
     if result.get("auto_accepted"):
         verb += f" (auto-accepted from {len(result['sources'])} verified sources)"
+    elif result.get("judgment_accepted"):
+        names = ", ".join(j["name"] for j in result["judgment"]["judges"])
+        verb += f" (judgment-accepted, {result['judgment']['agreement']}: {names})"
     lines = [f"{verb}: {base}", f"triage={item['triage']} | {item['url']}"]
     if result.get("reason") and result["changed"]:
         if result.get("justification"):
@@ -638,7 +692,7 @@ def render_rejected_text(result: dict) -> str:
     return "\n".join(lines)
 
 
-_NOTE_END = (" Evidence sources:", " Revert with:", " Next:")
+_NOTE_END = (" Evidence sources:", " Revert with:", " Next:", " Judgment record (")
 
 
 def _notes_of(dojo: DojoClient, finding_id: int) -> list[str]:
@@ -652,7 +706,7 @@ def _notes_of(dojo: DojoClient, finding_id: int) -> list[str]:
 
 def _from_notes(entries: list[str]) -> dict:
     """Newest value of each field recorded by LabSecurity notes (justification, review date, reason, proposal reasons)."""
-    record = {"reason": None, "justification": None, "review_by": None, "evidence_url": None, "why": None, "actor": None, "auto_accepted": False, "sources": []}
+    record = {"reason": None, "justification": None, "review_by": None, "evidence_url": None, "why": None, "actor": None, "auto_accepted": False, "judgment": None, "sources": []}
     for entry in reversed(entries):
         if "FALSE POSITIVE" not in entry and "false-positive proposal approved" not in entry:
             continue
@@ -662,6 +716,8 @@ def _from_notes(entries: list[str]) -> dict:
                 reason = reason.split(end, 1)[0]
             record["reason"] = redact(reason)[:MAX_REASON]
             record["auto_accepted"] = "AUTO-ACCEPTED" in entry and "marked FALSE POSITIVE" in entry
+            match = re.match(r"JUDGMENT-ACCEPTED \((unanimous|split)\) LabSecurity ", entry)
+            record["judgment"] = match.group(1) if match and "marked FALSE POSITIVE" in entry else None
             record["sources"] = re.findall(r"\[\d+\] (https://\S+) \(", entry.split(" Evidence sources:", 1)[1]) if " Evidence sources:" in entry else []
         for key, pattern in (
             ("justification", r"Justification: (\w+)\."),
@@ -703,7 +759,7 @@ def fp_review(dojo: DojoClient, slug: str | None = None) -> dict:
     if slug:
         filters["test__engagement__product"] = product_of(dojo, slug)["id"]
     today = _today()
-    due, legacy, auto = [], [], []
+    due, legacy, auto, judged = [], [], [], []
     for finding in sorted(dojo.findings(**filters), key=sort_key):
         if TAG_FP not in (finding.get("tags") or []):
             continue  # set in the DefectDojo UI by a person: not LabSecurity's to review
@@ -716,11 +772,13 @@ def fp_review(dojo: DojoClient, slug: str | None = None) -> dict:
         }
         if record["auto_accepted"] and ev.needs_sources(finding.get("severity")):
             auto.append({**item, "status": "auto-accepted", "actor": record["actor"], "sources": record["sources"]})
+        if record["judgment"]:
+            judged.append({**item, "status": "judgment-accepted", "judges": record["judgment"], "actor": record["actor"]})
         if record["legacy"]:
             legacy.append({**item, "status": "legacy, no evidence"})
         elif record["review_by"] and record["review_by"] <= today:
             due.append({**item, "status": "review-due"})
-    return {"schema": FP_REVIEW_SCHEMA, "project": slug, "today": today, "review_due": due, "legacy": legacy, "auto_accepted": auto}
+    return {"schema": FP_REVIEW_SCHEMA, "project": slug, "today": today, "review_due": due, "legacy": legacy, "auto_accepted": auto, "judgment_accepted": judged}
 
 
 def render_fp_review_text(data: dict) -> str:
@@ -733,6 +791,15 @@ def render_fp_review_text(data: dict) -> str:
         lines.append(f"#{item['id']} {item['severity']} {where(item)} review due since {item['review_by']} ({item['justification']}): {item['reason']}")
     for item in data["legacy"]:
         lines.append(f"#{item['id']} {item['severity']} {where(item)} legacy, no evidence: {item['reason'] or 'no reason recorded'}")
+    judged = data.get("judgment_accepted") or []
+    if judged:
+        lines[0] += f", {len(judged)} judgment-accepted"
+    for item in judged:
+        lines.append(
+            f"#{item['id']} {item['severity']} {where(item)} judgment-accepted ({item['judges']}) by {item['actor'] or '?'} "
+            f"({item['justification']}, review by {item['review_by']}): {item['reason']}"
+        )
+        lines.append(f"  the coordinator decided with two judgment records (see the note in DefectDojo) | audit it, revert with `labsec unmark-fp {item['id']}`")
     for item in auto:
         lines.append(
             f"#{item['id']} {item['severity']} {where(item)} auto-accepted by {item['actor'] or '?'} ({item['justification']}, review by {item['review_by']}): {item['reason']}"

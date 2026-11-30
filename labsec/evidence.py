@@ -4,7 +4,7 @@
 TruffleHog findings of the same product and the evidence URL. Every check answers one of:
 
   pass | not_applicable        nothing against the claim
-  needs_human | unavailable    a person must decide (unavailable = fail closed: bad or missing data is never a pass)
+  needs_human | unavailable    cannot be settled by the mechanism (unavailable = fail closed: bad or missing data is never a pass)
   rejected                     the public data contradicts the claim
 
 Only public identifiers (CVE and GHSA ids) and the evidence URL the caller typed leave the machine: never code, file
@@ -771,20 +771,56 @@ def check_decision(checks) -> Decision | None:
     return _rejection(definitive, transient) if definitive or transient else None
 
 
+def _failing(sources) -> list[SourceResult]:
+    return [r for r in sources if not r.verified and r.status != "duplicate_quote"]
+
+
 def decide(severity: str | None, checks, sources: Sequence[SourceResult] | None = None, strong: Sequence[str] = ()) -> Decision:
-    """accepted when every check is clean and, unless the severity is known to be Medium or lower, the sources hold: every supplied source
-    verified, from at least two distinct independence groups (three on the topic path, see `topic_path`). Anything else is rejected
-    with the exact rule that failed; there is no human queue."""
+    """accepted when every check is clean and the sources hold: for Critical/High (or an unknown severity) every supplied source verified,
+    from at least two distinct independence groups (three on the topic path, see `topic_path`); for Medium, Low and Info at least ONE
+    verified official source (D9: nothing is closed with zero internet evidence). Anything else is rejected with the exact rule that
+    failed; there is no human queue."""
     definitive, transient = _check_problems(checks)
     if not definitive and not transient and needs_sources(severity):
         enough, detail = assess_sources(sources or [], strong)
         if not enough:
-            failing = [r for r in (sources or []) if not r.verified and r.status != "duplicate_quote"]
+            failing = _failing(sources or [])
             if failing and all(_transient_source(r) for r in failing):
                 transient.append(detail)
             else:
                 definitive.append(f"severity {severity or 'unknown (treated as High)'}: {detail}")
+    elif not definitive and not transient and not any(r.verified for r in sources or []):
+        wanted = f"severity {severity}: at least one official --source/--quote is required"
+        failing = _failing(sources or [])
+        if not failing:
+            definitive.append(wanted)
+        elif all(_transient_source(r) for r in failing):
+            transient.append(wanted + "; " + "; ".join(f"{r.url} {r.status}: {r.detail}" for r in failing))
+        else:
+            definitive.append(wanted + "; none verified: " + "; ".join(f"{r.url} {r.status}: {r.detail}" for r in failing))
     return _rejection(definitive, transient) if definitive or transient else Decision("accepted", ())
+
+
+# What a judgment record may settle: only an insufficiency of otherwise sound sources (too few groups, no anchor). A source that is
+# negated, missing its quote, not official, echoed by its URL, proxied, refused, redirected, unreadable or answering 4xx stays a rejection.
+JUDGMENT_SETTLES = frozenset({"verified", "duplicate_quote", "no_anchor"})
+
+
+def judgment_decision(base: Decision, sources: Sequence[SourceResult]) -> Decision:
+    """The decision once a coordinator's judgment record accepted the claim and the automatic decision `base` rejected it (the checks
+    were clean). Accepted only when every source result is verified, duplicate_quote or no_anchor and at least one is verified; a source
+    that did not answer makes it a transient rejection; any other status keeps `base` (rejected with its rule)."""
+    if base.outcome == "accepted" or not sources:
+        return base
+    hard = [r for r in sources if r.status not in JUDGMENT_SETTLES and not _transient_source(r)]
+    if hard:
+        return base
+    pending = [r for r in sources if _transient_source(r)]
+    if pending:
+        return _rejection([], [f"{r.url} {r.status}: {r.detail}" for r in pending])
+    if any(r.verified for r in sources):
+        return Decision("accepted", ())
+    return base
 
 
 # ----------------------------------------------------------------------------- HTTP
@@ -869,6 +905,13 @@ def _assert_public(host: str) -> None:
         raise HttpRefused(f"{host} resolves to a non-public address")
 
 
+CLIENT_HEADERS = {
+    "User-Agent": f"LabSecurity/{__version__} (+https://github.com/mdesantis1984/labsecurity)",
+    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en",
+}
+
+
 class RequestsHttp:
     """`requests` with timeouts, a small retry and no proxy from the environment (only `LABSEC_EVIDENCE_PROXY`)."""
 
@@ -881,7 +924,9 @@ class RequestsHttp:
             session.mount("https://", PublicOnlyAdapter())  # a connection that lands on a non-public address is refused (DNS rebinding)
         self.session = session
         self.session.trust_env = False
-        self.session.headers["User-Agent"] = f"labsecurity-evidence/{__version__}"
+        # Ordinary honest headers: a generic client name with the project page (never an e-mail), the way a browser asks for a page
+        # and its language. An unusual agent with `Accept: */*` was answered 403 by https://www.cisa.gov while curl got 200.
+        self.session.headers.update(CLIENT_HEADERS)
         self.retries, self.backoff, self.sleep, self.timeout = retries, backoff, sleep, timeout
         chosen = proxy or os.environ.get("LABSEC_EVIDENCE_PROXY")
         self.proxies = {"https": chosen} if chosen else None
@@ -1386,7 +1431,7 @@ class Evidence:
         if strong and not any(a in strong or a.casefold() in wanted_topics for a in found):
             return result("no_anchor", f"the finding has {', '.join(strong[:4])}: a source must mention one of them {near}, or a --topic of the finding (then {MIN_TOPIC_GROUPS} groups are required); a rule id alone is not enough", response.status, org)
         if getattr(self.http, "proxied", False):
-            return result("proxied", "fetched through LABSEC_EVIDENCE_PROXY: the address the connection reached cannot be checked (peer check), so this source does not count for auto-accept: a human decides", response.status, org, found)
+            return result("proxied", "fetched through LABSEC_EVIDENCE_PROXY: the address the connection reached cannot be checked (peer check), so this source does not count for auto-accept: the claim needs a judgment record (--judgment) or a person (approve-fp)", response.status, org, found)
         return result("verified", "the quote is on the page", response.status, org, found)
 
     # -- CISA KEV
@@ -1452,7 +1497,7 @@ class Evidence:
         top = max(cves, key=lambda c: scores[c][0]["epss"])
         score = scores[top][0]["epss"]
         if score >= self.epss_threshold:
-            return Check("epss", "needs_human", f"{top} has EPSS {score:.4f} (>= {self.epss_threshold}): exploitation is likely enough that a human must decide{stale}", source)
+            return Check("epss", "needs_human", f"{top} has EPSS {score:.4f} (>= {self.epss_threshold}): exploitation is likely enough that the claim needs a judgment record (--judgment) or a person (approve-fp){stale}", source)
         return Check("epss", "pass", f"highest EPSS {score:.4f} ({top}) is below {self.epss_threshold}{stale}", source)
 
     # -- OSV

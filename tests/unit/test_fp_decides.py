@@ -127,9 +127,12 @@ def test_a_verified_secret_is_rejected_and_names_trufflehog():
     assert_rejected_and_untouched(d, result, before, "trufflehog", "verified secret")
 
 
-def test_a_medium_with_clean_checks_is_still_accepted_without_sources():
+def test_a_medium_with_clean_checks_needs_one_verified_source():
     d = lab("Medium")
-    assert mark(d, sources=None)["outcome"] == "accepted" and d.store[1]["false_p"] is True
+    rejected = mark(d, sources=None)
+    assert rejected["outcome"] == "rejected" and d.store[1]["false_p"] is False and d.writes() == []
+    assert "severity Medium: at least one official --source/--quote is required" in rejected["reasons"][0]
+    assert mark(d, sources=[(PYTHON, Q_PYTHON)])["outcome"] == "accepted" and d.store[1]["false_p"] is True
 
 
 def test_a_medium_contradicted_by_osv_is_rejected():

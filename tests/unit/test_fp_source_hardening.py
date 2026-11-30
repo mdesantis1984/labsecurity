@@ -424,9 +424,11 @@ def test_a_missing_or_unknown_severity_is_treated_as_high(severity):
 
 
 @pytest.mark.parametrize("severity", ["Medium", "Low", "Info"])
-def test_the_low_severities_still_need_no_sources(severity):
+def test_the_low_severities_need_one_verified_source_but_not_a_group_count(severity):
     assert evidence.needs_sources(severity) is False
-    assert evidence.decide(severity, [evidence.Check("kev", "pass", "x")]).outcome == "accepted"
+    assert evidence.decide(severity, [evidence.Check("kev", "pass", "x")]).outcome == "rejected"
+    official = evidence.SourceResult("https://docs.python.org/3/x", "docs.python.org", "q", "verified", 200, org="python")
+    assert evidence.decide(severity, [evidence.Check("kev", "pass", "x")], [official]).outcome == "accepted"
 
 
 @pytest.mark.parametrize("severity", [None, "Unknown"])

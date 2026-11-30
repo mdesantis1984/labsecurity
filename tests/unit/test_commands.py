@@ -3,8 +3,10 @@ import json
 import pytest
 from fake_dojo import FakeDojo, finding
 from fake_http import clean_evidence
+from test_fp_sources import PAGE_PYTHON, PYTHON, Q_PYTHON
 
 from labsec import cli, commands
+from labsec.evidence import Response
 from labsec.project import resolve_project
 from labsec.triage import TAG_FP, TAG_TP
 
@@ -24,7 +26,7 @@ def dd(monkeypatch, tmp_path):
         tests={1: {"title": "opengrep", "engagement": 10}, 2: {"title": "gitleaks", "engagement": 10}},
     )
     monkeypatch.setattr(commands, "connect", lambda: fake)
-    monkeypatch.setattr(commands, "make_evidence", clean_evidence)  # no network: every public check has nothing against it
+    monkeypatch.setattr(commands, "make_evidence", lambda: clean_evidence({("GET", PYTHON): Response(200, text=PAGE_PYTHON.replace("CWE-89", "CWE-693"))}))  # no network
     return fake
 
 
@@ -70,7 +72,7 @@ def test_report_markdown_json_and_pr_body(dd, capsys):
 def test_mark_fp_requires_a_valid_reason_and_confirms(dd, capsys):
     code, out, err = run(capsys, "mark-fp", "4", "--justification", "rule_misfire", "--reason", "looks fine")
     assert code == 1 and "file:line" in err and dd.writes() == []
-    code, out, _ = run(capsys, "mark-fp", "4", "--justification", "rule_misfire", "--reason", REASON)
+    code, out, _ = run(capsys, "mark-fp", "4", "--justification", "rule_misfire", "--reason", REASON, "--source", PYTHON, "--quote", Q_PYTHON)
     assert code == 0 and "marked FALSE POSITIVE: #4 Medium" in out and "labsec unmark-fp 4" in out
     assert dd.store[4]["false_p"] is True and TAG_FP in dd.store[4]["tags"]
     code, out, _ = run(capsys, "unmark-fp", "4")

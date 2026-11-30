@@ -530,8 +530,12 @@ def test_a_check_that_needs_a_human_or_is_unavailable_rejects(sev, status):
 
 @pytest.mark.parametrize("sev", ["Medium", "Low"])
 def test_medium_and_low_with_every_check_passing_are_accepted(sev):
-    decision = evidence.decide(sev, checks_with(kev="pass", epss="not_applicable", osv="pass"))
+    official = evidence.SourceResult("https://docs.python.org/3/x", "docs.python.org", "q", "verified", 200, org="python")
+    decision = evidence.decide(sev, checks_with(kev="pass", epss="not_applicable", osv="pass"), [official])
     assert decision.outcome == "accepted" and decision.reasons == ()
+    # D9: nothing is closed with zero internet evidence
+    none = evidence.decide(sev, checks_with(kev="pass", epss="not_applicable", osv="pass"))
+    assert none.outcome == "rejected" and f"severity {sev}: at least one official --source/--quote is required" in none.reasons[0]
 
 
 # ----------------------------------------------------------------------------- http client
@@ -572,7 +576,7 @@ def test_client_ignores_proxy_environment_and_sends_a_generic_agent(monkeypatch)
     assert client.request("GET", "https://api.osv.dev/v1/vulns/CVE-2021-44228").payload == {"a": 1}
     method, url, kwargs = session.calls[0]
     assert kwargs["timeout"] and kwargs["allow_redirects"] is False and not kwargs.get("proxies")
-    assert "@" not in session.headers.get("User-Agent", "") and session.headers["User-Agent"].startswith("labsecurity")
+    assert "@" not in session.headers.get("User-Agent", "") and session.headers["User-Agent"].startswith("LabSecurity/")
 
 
 def test_client_uses_a_proxy_only_when_labsec_evidence_proxy_is_set(monkeypatch):

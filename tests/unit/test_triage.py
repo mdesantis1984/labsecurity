@@ -3,8 +3,10 @@ import json
 import pytest
 from fake_dojo import FakeDojo, finding
 from fake_http import clean_evidence
+from test_fp_sources import PAGE_PYTHON, PYTHON, Q_PYTHON
 
 from labsec import tasks, triage
+from labsec.evidence import Response
 from labsec.project import UsageError
 from labsec.triage import TAG_CONFIRM, TAG_FP, TAG_TP
 
@@ -17,7 +19,9 @@ def dojo_with(*findings, **kwargs):
 
 def mark_fp(d, finding_id, reason, label="rule_misfire"):
     """mark-fp as an agent does it, with every public check answering "nothing against it" (no network)."""
-    return triage.mark_false_positive(d, finding_id, reason, justification=label, runner=clean_evidence())
+    # D9: Medium and below need one verified official source too (the page is a fake: no network).
+    runner = clean_evidence({("GET", PYTHON): Response(200, text=PAGE_PYTHON)})
+    return triage.mark_false_positive(d, finding_id, reason, justification=label, sources=[(PYTHON, Q_PYTHON)], runner=runner)
 
 
 # ----------------------------------------------------------------------------- reason validation

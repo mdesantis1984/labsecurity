@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from labsec import __version__, evidence, report, tasks, triage
+from labsec import __version__, evidence, judgment, report, tasks, triage
 from labsec.config import Paths
 from labsec.dojo import DojoError
 from labsec.project import LabNotReady, UsageError, connect, resolve_project
@@ -30,6 +30,7 @@ examples:
   labsec report my-app --pr-body                    counts and links for a PR description
   labsec mark-fp 123 --justification rule_misfire --reason "Api/Repo.cs:42 - the value is a compile-time constant"
   labsec mark-fp 123 --justification rule_misfire --reason "..." --source https://docs.python.org/... --quote "exact text" --source https://docs.docker.com/... --quote "exact text"
+  labsec mark-fp 123 --justification rule_misfire --reason "..." --judgment $TMPDIR/judgment.json   a coordinator's record after two blind judges
   labsec approve-fp 123                             optional manual override, in a terminal: only for a proposal an older version left behind
   labsec fp-review my-app                           past review date, legacy marks, auto-accepted Critical/High
   labsec mark 124 --true-positive                   confirmed against the real code
@@ -108,6 +109,17 @@ def build_parser() -> argparse.ArgumentParser:
                         "whole word of the finding's title, description or rule id; every counted source page must contain it near "
                         "its quote. For a finding with a CWE, CVE or GHSA id that no source names near its quote this needs at least "
                         "3 groups; for a finding without one, 2; repeatable")
+
+    p.add_argument("--judgment", metavar="FILE",
+                   help="a JSON judgment record (at most 64 KiB, UTF-8) written by a coordinator after two blind judges (exactly two judgment agents): "
+                        '{"finding_id": N, "judges": [{"name", "verdict": "false_positive"|"true_positive", "rationale" (40+ characters), '
+                        '"checked": ["path:line", ...]} x2, distinct names], "coordinator": {"decision": "accept"|"reject", "rationale" (40+)}, '
+                        '"evidence": [{"url": "https://...", "quote": "..."}, ...], "code_evidence": ["path:line", ...]}; every judge\'s '
+                        "checked and code_evidence must include the finding's own file. A coordinator reject rejects the claim. When the automatic rules reject only "
+                        "for lack of evidence (not enough groups, no anchor) and at least one official source is verified, the coordinator's accept "
+                        "stands and everything is recorded in the DefectDojo note. A check (KEV, EPSS, OSV, a verified secret, unavailable) or a "
+                        "bad source (negated, missing quote, not official...) is never overridden. labsec cannot prove the judges were separate "
+                        "agents: the record is audited, not a security boundary. Without a harness a person decides (approve-fp)")
 
     p = add("approve-fp", "optional manual override: approve a proposal an older version left behind (a person, in an interactive terminal)", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
@@ -293,9 +305,10 @@ def _run(args, as_json: bool) -> int:
         return 0
     if command in ("mark-fp", "unmark-fp", "mark", "reject-fp"):
         if command == "mark-fp":
+            record = judgment.load(args.judgment) if args.judgment else None
             result = triage.mark_false_positive(
                 dojo, args.id, args.reason, justification=args.justification, evidence_url=args.evidence_url,
-                sources=evidence.pair_sources(args.source, args.quote), topics=args.topic, runner=make_evidence(),
+                sources=evidence.pair_sources(args.source, args.quote), topics=args.topic, judgment=record, runner=make_evidence(),
             )
             if result["outcome"] == "rejected":
                 if as_json:

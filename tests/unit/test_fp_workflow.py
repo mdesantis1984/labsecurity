@@ -7,9 +7,10 @@ import sys
 import pytest
 from fake_dojo import FakeDojo, finding, seed_proposal
 from fake_http import FakeHttp, clean_evidence, epss_body, kev_feed, ok, osv_record
+from test_fp_sources import PAGE_PYTHON, PYTHON, Q_PYTHON
 
 from labsec import cli, commands, evidence, report, triage
-from labsec.evidence import HttpError
+from labsec.evidence import HttpError, Response
 from labsec.project import UsageError
 from labsec.triage import TAG_CONFIRM, TAG_FP, TAG_FP_PROPOSED, TAG_TP
 
@@ -24,6 +25,15 @@ TODAY = "2026-11-29"
 REVIEW = "2027-02-27"  # +90 days
 
 
+# D9: nothing is closed with zero internet evidence, so the claims below carry one verified official source (Medium needs one).
+SRC = [(PYTHON, Q_PYTHON)]
+SRC_ARGS = ("--source", PYTHON, "--quote", Q_PYTHON)
+
+
+def clean(routes=None):
+    return clean_evidence({("GET", PYTHON): Response(200, text=PAGE_PYTHON), **(routes or {})})
+
+
 @pytest.fixture(autouse=True)
 def fixed_today(monkeypatch):
     monkeypatch.setattr(triage, "_today", lambda: TODAY)
@@ -36,7 +46,8 @@ def lab(*findings):
 
 
 def mark(d, fid=1, label="rule_misfire", runner=None, **kw):
-    return triage.mark_false_positive(d, fid, kw.pop("reason", REASON), justification=label, runner=runner or clean_evidence(), **kw)
+    kw.setdefault("sources", SRC)
+    return triage.mark_false_positive(d, fid, kw.pop("reason", REASON), justification=label, runner=runner or clean(), **kw)
 
 
 def cve_finding(fid=1, severity="Medium", **kw):
@@ -54,7 +65,7 @@ def test_mark_fp_without_a_valid_justification_changes_nothing():
     d = lab()
     for label in (None, "", "because", "RULE_MISFIRE"):
         with pytest.raises(UsageError) as error:
-            triage.mark_false_positive(d, 1, REASON, justification=label, runner=clean_evidence())
+            triage.mark_false_positive(d, 1, REASON, justification=label, runner=clean())
         assert "component_not_present" in str(error.value) and "rule_misfire" in str(error.value)
     assert d.writes() == []
 
@@ -63,7 +74,7 @@ def test_mitigation_labels_need_an_evidence_url_before_anything_is_written():
     d = lab()
     for label in ("vulnerable_code_cannot_be_controlled_by_adversary", "inline_mitigations_already_exist"):
         with pytest.raises(UsageError) as error:
-            mark(d, label=label)
+            mark(d, label=label, sources=None)
         assert "--evidence-url" in str(error.value)
     with pytest.raises(UsageError):
         mark(d, label="rule_misfire", evidence_url="http://example.org/x")
@@ -85,7 +96,7 @@ def test_a_medium_finding_with_every_check_passing_is_accepted_as_today():
 def test_the_note_records_label_reason_checks_actor_date_and_review_date(monkeypatch):
     monkeypatch.setenv("LABSEC_ACTOR", "claude-writer")
     d = lab(cve_finding())
-    mark(d, label="component_not_present", runner=clean_evidence(good_feeds({("HEAD", URL): ok(status=200)})), evidence_url=URL)
+    mark(d, label="component_not_present", runner=clean(good_feeds({("HEAD", URL): ok(status=200)})), evidence_url=URL)
     note = d.notes_store[1][0]["entry"]
     for part in (f"LabSecurity {TODAY}", "marked FALSE POSITIVE by the agent", "Actor: claude-writer", "Justification: component_not_present",
                  f"Evidence URL: {URL}", "kev=pass", "epss=pass", "osv=pass", "trufflehog=pass", "evidence_url=pass",
@@ -107,7 +118,7 @@ def test_the_reason_is_redacted_in_the_note():
 
 
 def test_marking_an_already_marked_finding_says_already_false_positive_and_writes_nothing():
-    d, runner = lab(), clean_evidence()
+    d, runner = lab(), clean()
     mark(d, runner=runner)
     writes, requests = len(d.writes()), len(runner.http.requests)
     again = mark(d, runner=runner)
@@ -135,8 +146,8 @@ def test_a_false_positive_set_by_a_person_in_the_ui_is_never_overwritten_by_mark
 
 
 def test_cli_already_false_positive_exits_0_and_says_so_in_json(cli_lab, capsys):
-    assert run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire")[0] == 0
-    code, out, err = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire", "--json")
+    assert run(capsys, "mark-fp", *SRC_ARGS, "1", "--reason", REASON, "--justification", "rule_misfire")[0] == 0
+    code, out, err = run(capsys, "mark-fp", *SRC_ARGS, "1", "--reason", REASON, "--justification", "rule_misfire", "--json")
     data = json.loads(out)
     assert code == 0 and data["outcome"] == "already_false_positive" and data["changed"] is False
 
@@ -145,7 +156,7 @@ def test_cli_already_false_positive_exits_0_and_says_so_in_json(cli_lab, capsys)
 def test_critical_and_high_without_sources_are_rejected_and_keep_blocking_untouched():
     d = lab(finding(1, "High", tags=[TAG_TP]))
     before = copy.deepcopy(d.store)
-    result = mark(d)
+    result = mark(d, sources=None)
     assert result["outcome"] == "rejected" and result["changed"] is False
     assert d.store == before and d.writes() == [] and d.notes_store == {}
     assert "not enough groups" in " ".join(result["reasons"]) and "severity High" in " ".join(result["reasons"])
@@ -170,7 +181,7 @@ def test_a_rejected_claim_is_rejected_again_and_never_writes():
 )
 def test_a_medium_finding_is_rejected_when_one_check_cannot_settle_it(routes, expected, transient):
     d = lab(cve_finding())
-    result = mark(d, runner=clean_evidence(routes))
+    result = mark(d, runner=clean(routes))
     assert result["outcome"] == "rejected" and d.store[1]["false_p"] is False and d.writes() == []
     assert any(c["name"] == expected and c["status"] in ("needs_human", "unavailable") for c in result["checks"])
     assert expected in " ".join(result["reasons"]) and result["reasons"][0].startswith("evidence unavailable, retry later") is transient
@@ -191,7 +202,7 @@ def test_a_rejected_mark_writes_nothing_to_defectdojo():
     routes = good_feeds()
     routes[OSV_CVE] = ok(osv_record(CVE, COMPONENT, ["2.14.1"]))
     before = copy.deepcopy(d.store)
-    result = mark(d, label="component_not_present", runner=clean_evidence(routes))
+    result = mark(d, label="component_not_present", runner=clean(routes))
     assert result["outcome"] == "rejected" and result["changed"] is False
     assert d.writes() == [] and d.notes_store == {} and d.store == before
     assert [c["name"] for c in result["checks"] if c["status"] == "rejected"] == ["osv"]
@@ -207,7 +218,7 @@ def cli_lab(monkeypatch, tmp_path):
         tests={1: {"title": "opengrep", "engagement": 10}, 3: {"title": "trufflehog", "engagement": 10}},
     )
     monkeypatch.setattr(commands, "connect", lambda: d)
-    holder = {"ev": clean_evidence(good_feeds())}
+    holder = {"ev": clean(good_feeds())}
     monkeypatch.setattr(commands, "make_evidence", lambda: holder["ev"])
     d.holder = holder
     return d
@@ -220,17 +231,17 @@ def run(capsys, *argv):
 
 
 def test_cli_without_a_justification_exits_1_lists_the_labels_and_writes_nothing(cli_lab, capsys):
-    code, out, err = run(capsys, "mark-fp", "1", "--reason", REASON)
+    code, out, err = run(capsys, "mark-fp", *SRC_ARGS, "1", "--reason", REASON)
     assert code == 1 and out == "" and cli_lab.writes() == []
     assert err.startswith("labsec: ") and "--justification" in err and "rule_misfire" in err and "component_not_present" in err
-    code, out, err = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "whatever")
+    code, out, err = run(capsys, "mark-fp", *SRC_ARGS, "1", "--reason", REASON, "--justification", "whatever")
     assert code == 1 and out == "" and "whatever" in err and "test_only" in err and cli_lab.writes() == []
     code, out, err = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "inline_mitigations_already_exist")
     assert code == 1 and "--evidence-url" in err and cli_lab.writes() == []
 
 
 def test_cli_accepted_prints_the_result_and_exits_0(cli_lab, capsys):
-    code, out, err = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire")
+    code, out, err = run(capsys, "mark-fp", *SRC_ARGS, "1", "--reason", REASON, "--justification", "rule_misfire")
     lines = out.splitlines()
     assert code == 0 and err == ""
     assert lines[0] == "marked FALSE POSITIVE: #1 Medium Api/Repo.cs:10 SQL built by concatenation"
@@ -247,9 +258,9 @@ def test_cli_a_critical_or_high_without_sources_is_rejected_with_exit_2(cli_lab,
 
 
 def test_cli_rejected_exits_2_names_the_failed_check_and_its_source(cli_lab, capsys):
-    cli_lab.holder["ev"] = clean_evidence({**good_feeds(), OSV_CVE: ok(osv_record(CVE, COMPONENT, ["2.14.1"]))})
+    cli_lab.holder["ev"] = clean({**good_feeds(), OSV_CVE: ok(osv_record(CVE, COMPONENT, ["2.14.1"]))})
     before = copy.deepcopy(cli_lab.store)
-    code, out, err = run(capsys, "mark-fp", "3", "--reason", REASON, "--justification", "component_not_present")
+    code, out, err = run(capsys, "mark-fp", *SRC_ARGS, "3", "--reason", REASON, "--justification", "component_not_present")
     assert code == 2 and out == ""
     lines = err.splitlines()
     assert lines[0] == "labsec: REJECTED false positive: #3 Medium pom.xml CVE-2021-44228 log4j-core"
@@ -259,19 +270,19 @@ def test_cli_rejected_exits_2_names_the_failed_check_and_its_source(cli_lab, cap
 
 
 def test_cli_rejects_a_secret_that_trufflehog_verified_at_the_same_line(cli_lab, capsys):
-    code, out, err = run(capsys, "mark-fp", "4", "--reason", "deploy/app.env:7 - this is only an example value", "--justification", "test_only")
+    code, out, err = run(capsys, "mark-fp", *SRC_ARGS, "4", "--reason", "deploy/app.env:7 - this is only an example value", "--justification", "test_only")
     assert code == 2 and "trufflehog:" in err and "http://dd.test/finding/5" in err and cli_lab.writes() == []
 
 
 def test_cli_json_has_the_additive_fields_and_rejection_exits_2_on_stdout(cli_lab, capsys):
-    code, out, _ = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire", "--json")
+    code, out, _ = run(capsys, "mark-fp", *SRC_ARGS, "1", "--reason", REASON, "--justification", "rule_misfire", "--json")
     data = json.loads(out)
     assert code == 0 and data["schema"] == "labsec.mark/v1" and data["action"] == "mark-fp" and data["changed"] is True
     assert data["reason"] == REASON and data["finding"]["triage"] == "false-positive"
     assert data["outcome"] == "accepted" and data["justification"] == "rule_misfire" and data["review_by"] == REVIEW
     assert {c["name"] for c in data["checks"]} == {"kev", "epss", "osv", "trufflehog", "evidence_url"}
     assert all(set(c) == {"name", "status", "detail", "source"} for c in data["checks"])
-    code, out, err = run(capsys, "mark-fp", "4", "--reason", "deploy/app.env:7 - only an example value", "--justification", "test_only", "--json")
+    code, out, err = run(capsys, "mark-fp", *SRC_ARGS, "4", "--reason", "deploy/app.env:7 - only an example value", "--justification", "test_only", "--json")
     data = json.loads(out)
     assert code == 2 and err == "" and data["outcome"] == "rejected" and data["changed"] is False
 
@@ -285,7 +296,7 @@ def test_cli_mark_fp_still_requires_a_reason(cli_lab, capsys):
 def test_cli_offline_env_is_rejected_as_evidence_unavailable(cli_lab, capsys, monkeypatch):
     monkeypatch.setenv("LABSEC_OFFLINE", "1")
     cli_lab.holder["ev"] = evidence.Evidence(http=FakeHttp(), cache=evidence.FeedCache(None))
-    code, out, err = run(capsys, "mark-fp", "1", "--reason", REASON, "--justification", "rule_misfire")
+    code, out, err = run(capsys, "mark-fp", *SRC_ARGS, "1", "--reason", REASON, "--justification", "rule_misfire")
     assert code == 2 and "evidence unavailable, retry later" in err and "offline" in err and cli_lab.store[1]["false_p"] is False
 
 

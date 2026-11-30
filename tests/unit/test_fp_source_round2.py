@@ -415,9 +415,11 @@ def test_a_source_fetched_through_a_proxy_does_not_count_and_the_high_claim_is_r
     assert evidence.assess_sources([evidence.SourceResult(**{**s, "anchors": tuple(s["anchors"])}) for s in result["sources"]])[0] is False
 
 
-def test_a_proxy_does_not_block_a_medium_finding_that_needs_no_sources():
+def test_a_proxy_does_not_count_for_a_medium_finding_either_and_it_is_rejected():
     runner = evidence.Evidence(http=ProxiedHttp(sources_routes()), cache=evidence.FeedCache(None), offline=False)
-    assert mark(lab("Medium"), runner=runner)["outcome"] == "accepted"
+    result = mark(lab("Medium"), runner=runner)
+    assert result["outcome"] == "rejected" and "at least one official --source/--quote is required" in result["reasons"][0]
+    assert mark(lab("Medium"), sources=None)["outcome"] == "rejected"
 
 
 def test_without_a_proxy_the_same_sources_are_accepted():

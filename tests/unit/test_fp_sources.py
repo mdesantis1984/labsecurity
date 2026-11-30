@@ -297,17 +297,17 @@ def test_a_source_replaces_the_evidence_url_for_the_labels_that_need_a_document(
 
 
 # ----------------------------------------------------------------------------- Medium/Low/Info and the human path
-def test_a_medium_with_no_sources_is_accepted_as_before_and_records_no_sources():
+def test_a_medium_with_one_verified_source_is_accepted_without_the_auto_accepted_marker():
     d = lab("Medium")
-    result = mark(d, sources=None)
-    assert result["outcome"] == "accepted" and result["sources"] == [] and "AUTO-ACCEPTED" not in d.notes_store[1][0]["entry"]
+    result = mark(d, sources=[(PYTHON, Q_PYTHON)])
+    assert result["outcome"] == "accepted" and len(result["sources"]) == 1 and "AUTO-ACCEPTED" not in d.notes_store[1][0]["entry"]
 
 
-def test_a_medium_keeps_todays_rule_and_a_failing_source_is_only_recorded():
+def test_a_medium_whose_only_source_fails_is_rejected_with_the_rule_and_writes_nothing():
     d = lab("Medium")
     result = mark(d, sources=[(PYTHON, "a sentence that is not on the python page")])
-    assert result["outcome"] == "accepted" and result["sources"][0]["status"] == "quote_missing"
-    assert "quote_missing" in d.notes_store[1][0]["entry"]
+    assert result["outcome"] == "rejected" and result["sources"][0]["status"] == "quote_missing" and d.writes() == []
+    assert "at least one official --source/--quote is required" in result["reasons"][0] and "quote_missing" in " ".join(result["reasons"])
 
 
 def test_an_old_proposal_is_decided_again_and_accepted_when_the_agent_comes_back_with_verified_sources():
