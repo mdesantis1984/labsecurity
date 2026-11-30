@@ -1,6 +1,6 @@
 [project]
 name = "labsec"
-version = "0.1.0"
+version = "1.0.0"
 description = "LabSecurity CLI: one full AppSec lap (static tools, SonarQube, DefectDojo) over any project."
 requires-python = ">=3.11"
 dependencies = [
