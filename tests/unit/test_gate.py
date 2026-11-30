@@ -11,6 +11,9 @@ OK_TOOLS = [
     {"name": "gitleaks", "status": "ok", "findings": 1},
     {"name": "trivy", "status": "ok", "findings": 1},
     {"name": "sonarqube", "status": "ok", "findings": 3},
+    {"name": "trufflehog", "status": "ok", "findings": 0},
+    {"name": "osv-scanner", "status": "ok", "findings": 5},
+    {"name": "syft", "status": "ok", "findings": 0, "artifact": "/runs/demo/1/raw/syft-sbom.cdx.json"},
     {"name": "zap", "status": "skipped", "findings": 0, "reason": "no zap target declared in .appsec.yml"},
 ]
 NO_BLOCKING = dict.fromkeys(("critical", "high", "medium", "low", "info"), 0)
@@ -96,6 +99,73 @@ def test_usage_error_is_not_a_pass():
 
 def test_scan_failure_without_details_still_blocks():
     assert gate.evaluate(summary(), 3, csharp=False, zap_declared=False)[0] == 3
+
+
+# ----------------------------------------------------------------------------- the five tools of the second wave
+def conditional(name, status="ok", reason=None):
+    row = {"name": name, "status": status, "findings": 0}
+    if reason:
+        row["reason"] = reason
+    return row
+
+
+def verdict(tools, **kwargs):
+    options = dict(csharp=False, zap_declared=False)
+    options.update(kwargs)
+    return gate.evaluate(summary(tools=tools), 0, **options)
+
+
+@pytest.mark.parametrize("name", ["trufflehog", "osv-scanner", "syft"])
+def test_trufflehog_osv_and_syft_are_required_when_online(name):
+    tools = [t for t in OK_TOOLS if t["name"] != name]
+    assert verdict(tools, lockfiles=True) == (3, [f"required tool {name} did not run"])
+    failed = replace(name, status="failed", reason="boom")
+    assert verdict(failed, lockfiles=True) == (3, [f"required tool {name} is failed: boom"])
+
+
+@pytest.mark.parametrize("name", ["trufflehog", "osv-scanner", "syft"])
+def test_offline_lifts_the_requirement_of_trufflehog_osv_and_syft(name):
+    tools = [t for t in OK_TOOLS if t["name"] != name]
+    assert verdict(tools, offline=True, lockfiles=True) == (0, [])
+
+
+def test_offline_skips_of_trufflehog_and_osv_do_not_fail_the_gate():
+    tools = replace("trufflehog", status="skipped", reason="offline: verification needs the provider")
+    tools = [{**t, "status": "skipped", "reason": "offline: OSV-Scanner queries api.osv.dev"} if t["name"] == "osv-scanner" else t for t in tools]
+    assert verdict(tools, offline=True, lockfiles=True) == (0, [])
+
+
+def test_osv_is_required_only_when_the_scope_has_lockfiles():
+    skipped = replace("osv-scanner", status="skipped", reason="no lockfile or manifest in scope")
+    assert verdict(skipped, lockfiles=False) == (0, [])
+    assert verdict(skipped, lockfiles=True) == (3, ["required tool osv-scanner is skipped: no lockfile or manifest in scope"])
+
+
+def test_hadolint_is_required_only_when_there_is_a_dockerfile():
+    assert verdict(OK_TOOLS, dockerfiles=False) == (0, [])
+    assert verdict(OK_TOOLS, dockerfiles=True) == (3, ["required tool hadolint did not run"])
+    with_hadolint = OK_TOOLS + [conditional("hadolint")]
+    assert verdict(with_hadolint, dockerfiles=True) == (0, [])
+    skipped = OK_TOOLS + [conditional("hadolint", "skipped", "no Dockerfile or Containerfile in scope")]
+    assert verdict(skipped, dockerfiles=False) == (0, [])
+
+
+def test_zizmor_is_required_only_when_there_are_workflows():
+    skipped = OK_TOOLS + [conditional("zizmor", "skipped", "no .github/workflows in scope")]
+    assert verdict(skipped, workflows=False) == (0, [])
+    assert verdict(OK_TOOLS, workflows=True) == (3, ["required tool zizmor did not run"])
+    assert verdict(OK_TOOLS + [conditional("zizmor")], workflows=True) == (0, [])
+    failed = OK_TOOLS + [conditional("zizmor", "failed", "invalid workflow")]
+    assert verdict(failed, workflows=True) == (3, ["required tool zizmor is failed: invalid workflow"])
+
+
+def test_a_conditional_tool_that_ran_and_failed_still_blocks_when_not_required():
+    failed = OK_TOOLS + [conditional("hadolint", "failed", "exit 1")]
+    assert verdict(failed, dockerfiles=False) == (3, ["tool hadolint failed: exit 1"])
+
+
+def test_required_tools_without_the_new_ones_keep_their_old_names():
+    assert gate.REQUIRED_TOOLS == ("opengrep", "gitleaks", "trivy", "sonarqube")
 
 
 # ----------------------------------------------------------------------------- ensure_lab
@@ -262,3 +332,28 @@ def test_run_scan_hands_the_summary_to_the_sink_instead_of_printing(tmp_path, ca
     captured = []
     code = pipeline.run_scan(str(tmp_path / "missing"), as_json=True, branch_arg=None, paths=paths(tmp_path), sink=captured.append)
     assert code == 1 and capsys.readouterr().out == "" and captured[0]["schema"] == "labsec.summary/v1"
+
+
+def test_run_gate_requires_hadolint_and_zizmor_when_the_project_has_dockerfiles_and_workflows(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("LABSEC_OFFLINE", raising=False)
+    root = project(tmp_path)
+    (root / "Dockerfile").write_text("FROM alpine:3.20\n")
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "workflows" / "ci.yml").write_text("name: ci\non: push\njobs: {}\n")
+    code, out = run(tmp_path, capsys, fake_scan(summary(), 0), root=root)
+    data = json.loads(out.out)
+    assert code == 3 and data["problems"] == ["required tool hadolint did not run", "required tool zizmor did not run"]
+
+
+def test_run_gate_reads_labsec_offline(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("LABSEC_OFFLINE", "1")
+    only_old = [t for t in OK_TOOLS if t["name"] not in ("trufflehog", "osv-scanner", "syft")]
+    code, out = run(tmp_path, capsys, fake_scan(summary(tools=only_old), 0))
+    assert code == 0 and json.loads(out.out)["verdict"] == "PASS"
+
+
+def test_run_gate_does_not_require_osv_without_lockfiles(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("LABSEC_OFFLINE", raising=False)
+    tools = replace("osv-scanner", status="skipped", reason="no lockfile or manifest in scope")
+    code, out = run(tmp_path, capsys, fake_scan(summary(tools=tools), 0))
+    assert code == 0

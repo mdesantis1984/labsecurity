@@ -8,8 +8,11 @@ import json
 from pathlib import Path
 
 import pytest
-from fake_dojo import FakeDojo, finding
+from fake_dojo import FakeDojo, finding, seed_proposal
+from fake_http import clean_evidence
+from test_fp_sources import PAGE_PYTHON, PYTHON, Q_PYTHON
 
+from labsec.evidence import Response
 from labsec import tasks, triage
 from labsec.dojo import DojoClient, DojoError, guard_no_risk_acceptance
 
@@ -95,11 +98,21 @@ def test_reads_may_mention_risk_accepted():
     guard_no_risk_acceptance("GET", "/api/v2/findings/", {"risk_accepted": "false"})
 
 
+def official_evidence():
+    return clean_evidence({("GET", PYTHON): Response(200, text=PAGE_PYTHON)})
+
+
 def test_every_triage_and_task_operation_leaves_risk_accepted_untouched():
-    d = FakeDojo([finding(1), finding(2), finding(3, tags=[triage.TAG_TP]), finding(4, false_p=True, active=False, tags=[triage.TAG_FP])])
+    d = FakeDojo([finding(1, "Medium"), finding(2), finding(3, tags=[triage.TAG_TP]), finding(4, false_p=True, active=False, tags=[triage.TAG_FP])])
     reason = "Api/Repo.cs:10 - the value is a compile-time constant, never user input"
-    triage.mark_false_positive(d, 1, reason)
+    triage.mark_false_positive(d, 1, reason, justification="rule_misfire", sources=[(PYTHON, Q_PYTHON)], runner=official_evidence())
     triage.unmark_false_positive(d, 1)
+    triage.mark_false_positive(d, 2, reason, justification="rule_misfire", runner=clean_evidence())  # High without sources: rejected, nothing written
+    seed_proposal(d, 2)  # an old proposal: the manual overrides still work on it
+    triage.approve_false_positive(d, 2, "tester")
+    triage.unmark_false_positive(d, 2)
+    seed_proposal(d, 2)
+    triage.reject_false_positive(d, 2, "the reviewer disagrees")
     triage.mark_true_positive(d, 2, "confirmed")
     triage.mark_to_confirm(d, 1)
     triage.unmark_false_positive(d, 4)
@@ -115,7 +128,9 @@ def test_every_triage_and_task_operation_leaves_risk_accepted_untouched():
 def test_a_risk_accepted_finding_is_never_modified_by_any_command():
     d = FakeDojo([finding(1, risk_accepted=True, active=False)])
     for call in (
-        lambda: triage.mark_false_positive(d, 1, "Api/Repo.cs:10 - constant value only"),
+        lambda: triage.mark_false_positive(d, 1, "Api/Repo.cs:10 - constant value only", justification="rule_misfire", runner=clean_evidence()),
+        lambda: triage.approve_false_positive(d, 1, "tester"),
+        lambda: triage.reject_false_positive(d, 1, "no"),
         lambda: triage.unmark_false_positive(d, 1),
         lambda: triage.mark_true_positive(d, 1),
         lambda: triage.mark_to_confirm(d, 1),

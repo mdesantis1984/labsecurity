@@ -10,7 +10,7 @@ LabSecurity is a local AppSec lab: it orchestrates open-source scanners, stores 
 | Rules | Own Opengrep and Gitleaks rules, Python checks, and the severity mapping | Third-party rule packs, downloaded at build time and never vendored |
 | Findings | Product and engagement naming, deduplication settings, triage state transitions | The scanners' detection logic and the DefectDojo data model |
 | Deployment | `compose.yaml`, image recipes, pinned digests, backups | The images and binaries themselves, each under its own license |
-| Agent contract | The skill, the exit codes, and the policy that an agent never accepts a risk | The agent's own configuration and the project's task format |
+| Agent contract | The skill, the exit codes, and the policy that an agent never accepts a risk or approves its own false-positive proposal | The agent's own configuration and the project's task format |
 
 ## Components
 
@@ -25,9 +25,10 @@ flowchart TB
   subgraph S["Scanner containers (profile tools)"]
     direction LR
     C["Opengrep"]
-    D["Gitleaks"]
-    E["Trivy"]
+    D["Gitleaks, TruffleHog"]
+    E["Trivy, OSV-Scanner, Syft"]
     F["ESLint"]
+    Q["zizmor, Hadolint"]
     G[".NET analyzers"]
     H["ZAP, loopback only"]
     P["sonar-scanner"]
@@ -45,10 +46,21 @@ flowchart TB
   classDef data fill:#8fd6c4,stroke:#1a7f64,color:#06261f
   class A,R actor
   class B cli
-  class C,D,E,F,G,H,P scanner
+  class C,D,E,F,G,H,P,Q scanner
   class J,L service
   class K,M,O data
 ```
+
+## Tools
+
+The scanners are one-shot containers of the `tools` profile. A single table in `labsec/tools.py` (`TOOLS`: name, runner,
+category, DefectDojo scan type) drives the lap. Categories: `sast` (Opengrep, ESLint, .NET analyzers), `secrets` (Gitleaks,
+TruffleHog), `sca` (Trivy, OSV-Scanner), `iac` (zizmor, Hadolint), `sbom` (Syft), `quality` (SonarQube) and `dast` (ZAP);
+Trivy also reports `iac` and `container` findings. Syft only writes a CycloneDX SBOM into the run folder. TruffleHog (sends
+each candidate credential to its provider), OSV-Scanner (package names and versions to `api.osv.dev`) and Trivy (downloads its
+vulnerability database at runtime) keep the Docker network; `LABSEC_OFFLINE=1` skips the first two and does **not** cover Trivy;
+the others run with `network_mode: none` (`compose.yaml`). `bin/scan --category` runs a subset and is never a pass; TruffleHog and Hadolint are copyleft and
+run only as unmodified upstream images. The tools and their conditions are listed in [CLI.md](CLI.md#tools).
 
 ## Dependency direction
 
@@ -112,7 +124,7 @@ A failure (3) always wins over findings (2): an incomplete analysis is never rep
 ## Triage cycle
 
 - `labsec findings` reads the DefectDojo API only; agents never read raw reports.
-- A false positive needs a verifiable `file:line` reason and stays listed so a person can review and revert it.
+- A false positive is a claim: it needs a justification label, a verifiable `file:line` reason and passing checks against public data (CISA KEV, FIRST EPSS, OSV, verified TruffleHog findings). The mechanism decides, `accepted` or `rejected`: a Critical or High claim is accepted with two fetched official sources (allowlist `config/fp-sources.toml`) from different organisations that show their quotes and mention the finding, and clean checks; Medium, Low and Info need at least one verified official source. When it rejects only for lack of evidence, an agent harness (a coordinator and two blind judgment agents) records the final decision with `mark-fp --judgment`; without a harness a person uses `approve-fp` / `reject-fp`. labsec cannot prove that the judges were separate agents: the record is an audited note in DefectDojo, not a security boundary, and it never overrides a check (KEV, EPSS, OSV, a verified secret). Every accepted mark stays listed with a review date (`fp-review` also lists the auto-accepted and the judgment-accepted ones) so a person can audit and revert it.
 - Accepting a risk is a human decision: no code path in LabSecurity sets `risk_accepted`, and a test enforces it.
 - A task is closed only after a new lap shows the finding as mitigated in DefectDojo, with the fix commit as evidence.
 

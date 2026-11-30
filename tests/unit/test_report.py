@@ -3,11 +3,17 @@ import re
 
 import pytest
 from fake_dojo import FakeDojo, finding
+from fake_http import clean_evidence
 
 from labsec import report, triage
+from labsec.evidence import Response
 from labsec.triage import TAG_CONFIRM, TAG_FP, TAG_TP
 
 REASON = "Api/Repo.cs:10 - the value is a compile-time constant, never user input"
+PYTHON, DOCKER = "https://docs.python.org/3/library/subprocess.html", "https://docs.docker.com/engine/security/"
+SOURCES = [(PYTHON, "Using shell=False is the recommended way to run a program"), (DOCKER, "Docker containers are secure by default when the daemon runs")]
+SOURCE_ROUTES = {("GET", PYTHON): Response(200, text="<p>CWE-89. Using shell=False is the recommended way to run a program.</p>", url=None),
+                 ("GET", DOCKER): Response(200, text="<p>CWE-89. Docker containers are secure by default when the daemon runs.</p>", url=None)}
 
 
 @pytest.fixture
@@ -32,7 +38,8 @@ def lab():
             {"id": 10, "product": 1, "name": "main 20261117T100000Z", "branch_tag": "main"},
         ],
     )
-    triage.mark_false_positive(d, 4, REASON)
+    # A High finding needs official sources: the agent decides it with two groups that name the finding's anchors.
+    triage.mark_false_positive(d, 4, REASON, justification="rule_misfire", sources=SOURCES, runner=clean_evidence(SOURCE_ROUTES))
     return d
 
 

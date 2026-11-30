@@ -18,6 +18,7 @@ import pytest
 import requests
 
 import fixture_repo
+import human_terminal
 from labsec.config import Paths, read_vars
 from labsec.lock import HeavyLock, LockBusy
 
@@ -90,7 +91,11 @@ def test_gate_passes_once_every_blocking_finding_has_a_reasoned_false_positive(b
     assert listed.returncode == 0
     for item in json.loads(listed.stdout)["findings"]:
         reason = f"{item['file']}:{item['line'] or 1} - planted by the LabSecurity test fixture, not real code"
-        assert run("mark-fp", str(item["id"]), "--reason", reason).returncode == 0
+        marked = run("mark-fp", str(item["id"]), "--justification", "rule_misfire", "--reason", reason)
+        assert marked.returncode == 0, marked.stderr
+        # Critical/High are only proposed (still blocking): a human approves them (here: a pseudo-terminal).
+        code, output = human_terminal.approve_fp(item["id"])
+        assert code == 0, output
     code, data = gate(project)
     assert code == 0 and data["verdict"] == "PASS" and data["reason"] is None and data["problems"] == []
     assert data["summary"]["counts"]["new"] == 0

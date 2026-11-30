@@ -80,6 +80,8 @@ def load_appsec(project: Path) -> AppSecConfig:
             pure = PurePosixPath(rel)
             if pure.is_absolute() or ".." in pure.parts:
                 _fail(f"rules path '{rel}' must stay inside the project (relative, no '..')")
+            if ":" in rel or "," in rel:
+                _fail(f"rules path '{rel}' must not contain ':' or ',' (it would break the docker mount)")
             if not (root / rel).exists():
                 _fail(f"rules path '{rel}' does not exist")
             if not (root / rel).resolve().is_relative_to(root):

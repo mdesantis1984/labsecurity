@@ -63,6 +63,12 @@ class FakeDojo(DojoClient):
         if method == "GET" and path == "/api/v2/tests/":
             rows = [{"id": i, **t} for i, t in self.tests.items() if t["engagement"] == params.get("engagement")]
             return self._page(rows, params)
+        if method == "GET" and path.startswith("/api/v2/engagements/") and path != "/api/v2/engagements/":
+            engagement_id = int(path.strip("/").split("/")[-1])
+            for row in self.engagement_rows:
+                if row["id"] == engagement_id:
+                    return dict(row)
+            raise DojoNotFound("no engagement")
         if method == "GET" and path.startswith("/api/v2/tests/"):
             test_id = int(path.strip("/").split("/")[-1])
             if test_id not in self.tests:
@@ -80,7 +86,8 @@ class FakeDojo(DojoClient):
                     note = {"id": len(self.notes_store.get(fid, [])) + 1, "entry": payload["entry"]}
                     self.notes_store.setdefault(fid, []).append(note)
                     return note
-                return {"notes": self.notes_store.get(fid, [])}
+                # Real DefectDojo lists the newest note first (observed live on the lab), whatever the order they were added in.
+                return {"notes": list(reversed(self.notes_store.get(fid, [])))}
             if method == "GET":
                 return dict(self.store[fid])
             if method == "PATCH":
@@ -122,3 +129,15 @@ class FakeDojo(DojoClient):
     # -- helpers for assertions
     def writes(self):
         return [c for c in self.calls if c[0] != "GET"]
+
+
+def seed_proposal(dojo, fid, reason="Api/Repo.cs:10 - the value is a compile-time constant, never user input", justification="rule_misfire", today="2026-11-29", review="2027-02-27"):
+    """An OLD proposal (written by a LabSecurity before D8): tags + the note `mark-fp` used to leave. mark-fp never creates one any more."""
+    stored = dojo.store[fid]
+    stored["tags"] = [t for t in stored["tags"] if t not in ("labsec-to-confirm", "labsec-fp-proposed")] + ["labsec-to-confirm", "labsec-fp-proposed"]
+    dojo.notes_store.setdefault(fid, []).append({
+        "id": len(dojo.notes_store.get(fid, [])) + 1,
+        "entry": (f"LabSecurity {today}: PROPOSED FALSE POSITIVE by the agent (needs a human: severity High: needs at least 2 sources). Actor: agent. "
+                  f"OS user: tester. Justification: {justification}. Checks: kev=not_applicable. Review by: {review}. Reason: {reason} "
+                  f"Next: a human runs `labsec approve-fp {fid}` in a terminal, or `labsec reject-fp {fid} --note \"...\"`."),
+    })

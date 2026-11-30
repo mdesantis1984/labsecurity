@@ -1,13 +1,12 @@
-# Opengrep v2.0.0 (released 2026-11-13). The binary's Sigstore signature was verified on 2026-11-17 with
-# cosign v3.0.2 verify-blob (identity: github.com/opengrep/opengrep/.github/workflows/*,
-# issuer: token.actions.githubusercontent.com). The x86 SHA-256 below pins that verified artifact. The aarch64 binary
-# (Apple Silicon, Linux arm64) is pinned by the SHA-256 GitHub reports for the release asset, checked on 2026-11-17
-# against a fresh download; its Sigstore signature was not verified (docs/VERSIONS.md).
+# Opengrep v2.1.0 (released 2026-11-25). The Sigstore signature of BOTH binaries (x86 and aarch64) was verified on
+# 2026-11-29 with cosign v3.0.2 verify-blob (identity: github.com/opengrep/opengrep/.github/workflows/<workflow>@refs/heads/main,
+# issuer: token.actions.githubusercontent.com). Both SHA-256 values below also equal the digest GitHub reports for the
+# release assets and the hash of a fresh download (docs/VERSIONS.md).
 FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
-ARG OPENGREP_VERSION=v2.0.0
-ARG OPENGREP_SHA256_X86=37e93f4da5fd04a18c5c1febbdd12f7e98dfccd4d0c9cf2593bcb25eeb462da0
-ARG OPENGREP_SHA256_AARCH64=6257b65423a744b704af2ff9beeb8f222c2f6925236af386b56b031d4c06d6d8
+ARG OPENGREP_VERSION=v2.1.0
+ARG OPENGREP_SHA256_X86=d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
+ARG OPENGREP_SHA256_AARCH64=3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092
 
 # Community rules, vendored at build time from a pinned commit (git verifies the commit hash).
 # Only rule files under a `security/` directory of the supported languages are kept; test targets are dropped.

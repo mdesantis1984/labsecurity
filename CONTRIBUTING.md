@@ -23,6 +23,7 @@ Use chained PRs when one cohesive change exceeds 1000 changed lines and can be d
 - Squash work-unit PRs into `develop`, but merge promotion PRs into `main` with a merge commit so future promotions retain a clean common ancestor.
 - Emergency fixes branch from `main`, use `fix/description`, and must be applied back to `develop` after release.
 - Only the maintainers listed in [`.github/CODEOWNERS`](.github/CODEOWNERS) have repository write and merge authority. External contributors work through forks and PRs.
+- `.github/workflows/pr-policy.yml` runs on `pull_request`, not `pull_request_target` (zizmor's recommendation for dangerous triggers). A PR from a fork therefore runs its own copy of the workflow: review every change to a workflow file in the diff like any other change, and never rely on a workflow of the PR to protect itself.
 
 ## Verification
 
@@ -46,6 +47,7 @@ uv run pytest -m integration tests/integration
 - **No real or realistic secrets**, not even in tests: build fake values at test time.
 - Everything published binds to `127.0.0.1`. LabSecurity never sets `risk_accepted` and never modifies a scanned repository.
 - Shell scripts must run on macOS's bash 3.2 (no associative arrays, `${var,,}`, `mapfile`, or `readarray`) and pass `shellcheck`.
+- A change that existing installs must act on (a new image, a database version, a command or option that changed) also updates [`docs/UPGRADING.md`](docs/UPGRADING.md) and, for a pinned version, [`docs/VERSIONS.md`](docs/VERSIONS.md).
 - Write tests first for behavior changes. Files and documentation are in English; the README pair and `docs/README*.md` are bilingual.
 
 ## Adding a rule

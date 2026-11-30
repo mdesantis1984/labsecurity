@@ -102,6 +102,11 @@ class Paths:
         return self.data_dir / "reports"
 
     @property
+    def evidence_dir(self) -> Path:
+        """Cached public feeds used by the false-positive checks (CISA KEV, FIRST EPSS, OSV)."""
+        return self.data_dir / "evidence"
+
+    @property
     def backups_dir(self) -> Path:
         return self.data_dir / "backups"
 

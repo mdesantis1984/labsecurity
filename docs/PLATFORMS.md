@@ -20,6 +20,7 @@ migration. Inside the data root:
   reports/<repo>-<hash>/<UTC timestamp>/   report.json, report.md, pr-body.md   (from `labsec report`)
   runs/<repo>/<UTC timestamp>/             raw tool output and summary.json of each lap (mode 700)
   backups/<UTC timestamp>/                 database dumps (scripts/backup.sh)
+  evidence/                                cached public answers (KEV, EPSS, OSV) of the false-positive checks; disposable, mode 600
 ```
 
 - `<hash>` is the first 6 hex characters of the SHA-256 of the repository's absolute path, so two repositories called
@@ -29,3 +30,14 @@ migration. Inside the data root:
 - `LABSEC_CONFIG_DIR`, `LABSEC_DATA_DIR`, `LABSEC_CACHE_DIR`, `LABSEC_STATE_DIR` and `LABSEC_BACKUP_DIR` override a single
   location and win over `LABSEC_HOME`.
 - Reports hold findings. `labsec report --out DIR` refuses a folder inside the scanned repository or inside LabSecurity.
+
+## CPU architecture (Apple Silicon, Linux arm64)
+
+The pinned digests are multi-platform indexes, so one `compose.yaml` works on amd64 and arm64. Checked on 2026-11-29 (the
+full table is in [VERSIONS.md](VERSIONS.md#cpu-architectures-apple-silicon-linux-arm64)):
+
+- Native on both: SonarQube, PostgreSQL, DefectDojo, Valkey, Gitleaks, Trivy, ZAP, and the five tools added later (TruffleHog,
+  OSV-Scanner, zizmor, Hadolint, Syft).
+- Built on your machine for its CPU: the Opengrep image picks the aarch64 or x86 release binary, each pinned by SHA-256. The
+  arm64 build was **not executed** (no arm64 host was available); the amd64 build was.
+- Emulated, short-lived: the Sonar scanner client is amd64 only (Rosetta or QEMU).

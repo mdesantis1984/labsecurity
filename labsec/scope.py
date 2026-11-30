@@ -14,6 +14,7 @@ treated as vendored or minified bundles and skipped (they are listed in the summ
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -190,7 +191,10 @@ def sync_work_copy(project: Path, work: Path, scope: Scope) -> None:
     _prune(work, set(scope.files))
     if not scope.files:
         return
-    cmd = ["rsync", "-lpt", "--no-owner", "--no-group", "--from0", "--files-from=-", f"{project}/", f"{work}/"]
+    rsync = shutil.which("rsync")
+    if not rsync:
+        raise RuntimeError("rsync is required on the host (it builds the disposable work copy)")
+    cmd = [rsync, "-lpt", "--no-owner", "--no-group", "--from0", "--files-from=-", "--", f"{project}/", f"{work}/"]
     payload = b"\0".join(os.fsencode(rel) for rel in scope.files) + b"\0"
     proc = subprocess.run(cmd, input=payload, capture_output=True, check=False)
     if proc.returncode != 0:

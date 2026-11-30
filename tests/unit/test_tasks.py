@@ -110,12 +110,12 @@ def test_merge_is_idempotent_and_never_duplicates(lab):
 def test_new_findings_are_added_in_order_and_existing_text_is_kept(lab):
     views = tasks.true_positives(lab, "demo")
     first, _, _ = tasks.merge_document(None, views[1:])  # without the critical one
-    edited = first.replace("- [ ] SEC-3", "- [ ] SEC-3 (owner: ask Marco before touching)")
+    edited = first.replace("- [ ] SEC-3", "- [ ] SEC-3 (owner: ask the owner before touching)")
     edited = edited.replace("# Security findings", "# Security findings\n\nMy own intro paragraph.")
     edited += "\n## Notes\nhuman notes outside the markers\n"
     merged, added, kept = tasks.merge_document(edited, views)
     assert added == [2] and sorted(kept) == [1, 3, 4, 5]
-    assert "(owner: ask Marco before touching)" in merged
+    assert "(owner: ask the owner before touching)" in merged
     assert "My own intro paragraph." in merged and "human notes outside the markers" in merged
     assert task_ids(merged) == [2, 3, 4, 5, 1]
     assert tasks.merge_document(merged, views)[0] == merged

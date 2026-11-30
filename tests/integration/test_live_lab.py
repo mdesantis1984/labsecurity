@@ -189,4 +189,8 @@ def test_fixing_an_issue_closes_its_finding(first_run, project):
     assert fixture_repo.tree_digest(project) == before
     assert summary["errors"] == [], stderr[-1000:]
     assert summary["counts"]["closed"] >= 1, summary["counts"]
-    assert "dotnet-analyzers" not in {b["tool"] for b in summary["blocking_findings"]}
+    # The fix removes the SQL injection (CA2100) only: the TLS and cookie findings of Api/Hosting.cs are still in the
+    # code, so they stay open and keep blocking. A fixed issue closes its own finding, never another one.
+    blocking = summary["blocking_findings"]
+    assert fixture_repo.SQL_FIX_FILE not in fixture_repo.blocking_dotnet_files(blocking), blocking
+    assert "Api/Hosting.cs" in fixture_repo.blocking_dotnet_files(blocking), blocking
