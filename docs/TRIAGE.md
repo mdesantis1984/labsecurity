@@ -26,7 +26,7 @@ Blocking (assumption A1): every open (active, not duplicate) Critical/High findi
 labsec findings <project> [--new|--open|--blocking] [--severity critical,high] [--limit N] [--untriaged] [--run latest] [--json]
 labsec report   <project> [--run latest] [--pr-body] [--out DIR] [--no-save] [--json]
 labsec mark-fp  <dd-id> --justification <label> --reason "<file:line> - why" [--evidence-url https://...]
-                [--source https://... --quote "<exact text>"]... [--topic TERM]... [--json]
+                [--source https://... --quote "<exact text>"]... [--topic TERM]... [--judgment FILE.json] [--json]
 labsec approve-fp <dd-id> [--json]           # optional manual override of an OLD proposal; needs an interactive terminal
 labsec reject-fp  <dd-id> --note "why" [--json]   # withdraws an OLD proposal
 labsec fp-review [<project>] [--json]
@@ -48,7 +48,7 @@ DefectDojo behaviour observed on the live lab: deactivating a finding as a false
 ## Triage workflow for agents
 
 1. True positive: `mark --true-positive`, then `tasks`.
-2. False positive: `mark-fp --justification <label> --reason "<file:line> - why"`. For Critical/High, search the official documentation yourself and pass `--source <https url> --quote "<exact text>"` pairs from official sources of different independence groups (only hosts of `config/fp-sources.toml` count; each page must mention the finding's CWE/CVE/GHSA or rule id near the quote, or a `--topic`; LabSecurity fetches them and looks for the quote). **The agent decides through this command and nothing else**: `accepted` closes the finding; `rejected` (exit 2) means the evidence does not hold, so **fix the code** (or, if the claim is really true, retry with official sources that back it). A rejection that starts with "evidence unavailable, retry later" is a network or feed problem, not a verdict: retry later. Never fake a terminal, never retry with another label after a rejection, never use `approve-fp` (it is an optional manual override of old proposals for a person). A verified secret or a CVE in the CISA KEV catalog is never accepted. The report lists every false positive with its reason, justification and review date.
+2. False positive: `mark-fp --justification <label> --reason "<file:line> - why"`. For Critical/High, search the official documentation yourself and pass `--source <https url> --quote "<exact text>"` pairs from official sources of different independence groups (only hosts of `config/fp-sources.toml` count; each page must mention the finding's CWE/CVE/GHSA or rule id near the quote, or a `--topic`; LabSecurity fetches them and looks for the quote). **The agent decides through this command and nothing else**: `accepted` closes the finding; `rejected` (exit 2) means the evidence does not hold, so **fix the code** (or, if the claim is really true, retry with official sources that back it). A rejection that starts with "evidence unavailable, retry later" is a network or feed problem, not a verdict: retry later. Never fake a terminal, never retry with another label after a rejection, never use `approve-fp` (it is an optional manual override of old proposals for a person). A verified secret or a CVE in the CISA KEV catalog is never accepted. When the rejection is only a shortfall of evidence and your harness has subagents, follow "Judgment record" below. The report lists every false positive with its reason, justification and review date.
 3. Doubt: `mark --to-confirm`; report it as "a confirmar"; do not mark it as FP.
 
 ## False positives: evidence and outcomes
@@ -84,7 +84,7 @@ bad HTTP status, data that does not match the expected schema) is `unavailable`:
 ### Critical/High: accepted from official sources
 
 A Critical or High claim (and one whose severity is missing or unknown, which counts as High) is **accepted without a
-human** only when all of this holds; otherwise it is `rejected` with the rule that failed (nothing is written, the finding stays open; there is no proposal and nobody to ask):
+human** only when all of this holds; otherwise it is `rejected` with the rule that failed (nothing is written, the finding stays open; there is no proposal queue; a harness may settle a shortfall of evidence with `--judgment`, see "Judgment record"):
 
 1. **At least two official sources from different independence groups (three on the topic path, rule 2)**, each given as a pair
    `--source <https url> --quote "<exact text>"` (repeat the pair; the i-th `--quote` belongs to the i-th `--source`; at most
@@ -159,7 +159,7 @@ does not answer (feed or source down, `LABSEC_OFFLINE=1`, deadline) is rejected 
 later"**: it is not a verdict, retry when it answers. The
 `--evidence-url` still works, alone or next to sources, and the labels that require a document
 (`inline_mitigations_already_exist`, `vulnerable_code_cannot_be_controlled_by_adversary`) accept a `--source` pair instead
-of it. For Medium, Low and Info the rule is the same (`accepted` or `rejected`): the checks must be clean and a contradiction rejects; sources, when given, are fetched and recorded but never block an otherwise clean claim.
+of it. For Medium, Low and Info the rule is the same (`accepted` or `rejected`): the checks must be clean and a contradiction rejects, and **at least one verified official source is required** (nothing is closed with zero internet evidence; one source is enough, no group count, no `auto_accepted` flag). Without one the reason is `severity Medium: at least one official --source/--quote is required` (the severity is the finding's own); a source that did not answer is the usual "evidence unavailable, retry later".
 
 ### Decision table
 
@@ -168,7 +168,9 @@ of it. For Medium, Low and Info the rule is the same (`accepted` or `rejected`):
 | Critical/High/unknown, strong path | a counted source names the finding's CWE/CVE/GHSA near its quote, >= 2 groups, clean checks | accepted |
 | Critical/High/unknown, topic path | the finding has a CWE/CVE/GHSA that no counted source names, validated `--topic` near each quote, >= 3 groups, clean checks | accepted |
 | Critical/High/unknown, no strong id | rule id or `--topic`, >= 2 groups, clean checks | accepted |
-| Medium/Low/Info | clean checks (sources optional) | accepted |
+| Medium/Low/Info | clean checks and at least one verified official source | accepted |
+| Medium/Low/Info, no verified source | none given, or none verified | rejected, `severity <S>: at least one official --source/--quote is required` |
+| any, only a shortfall of evidence | too few groups or no anchor, every source verified/duplicate/no_anchor with at least one verified, clean checks, and a coordinator `accept` in `--judgment` | accepted (`judgment_accepted: true`) |
 | any | too few groups, no anchor, quote missing/negated/in the URL, source not official, KEV, high EPSS, OSV contradiction or no OSV data, verified secret | rejected (exit 2), the reason names the rule |
 | any | feed or source unreachable, offline, deadline | rejected, "evidence unavailable, retry later" (exit 2) |
 
@@ -188,7 +190,7 @@ the result. Every auto-accepted Critical/High is listed by `labsec fp-review` wi
 | Outcome | When | Effect in DefectDojo | Exit |
 | --- | --- | --- | --- |
 | **rejected** | a check contradicts or cannot settle the claim, or the sources do not hold it | nothing is written; the output names every failed rule (the check and its public source URL, or the source and its status); a transient failure starts with "evidence unavailable, retry later" | 2 |
-| **accepted** | every check passes and, for Critical/High, enough verified official sources from different groups (`auto_accepted: true`); Medium/Low/Info need only the checks | note, `false_p=true`, `active=false`, tag `labsec-fp` | 0 |
+| **accepted** | every check passes and, for Critical/High, enough verified official sources from different groups (`auto_accepted: true`); Medium/Low/Info need the checks and one verified source; with `--judgment`, a claim the rules left short is accepted by the coordinator's record (`judgment_accepted: true`) | note, `false_p=true`, `active=false`, tag `labsec-fp` | 0 |
 | **already_false_positive** | the finding is already a false positive (`false_p`) | nothing is written or queried; `changed` is `false`. A mark of LabSecurity with no recorded justification is *legacy* (`legacy: true`): run `labsec unmark-fp <id>` and then `mark-fp` again to give it evidence | 0 |
 
 `mark-fp` always decides: exit 0 is `accepted` (or `already_false_positive`), exit 2 is `rejected`. No new claim ends `proposed`. A finding that an old version left as a proposal is decided again by a new `mark-fp` (accepted closes it; rejected removes nothing and reports why).
@@ -197,6 +199,40 @@ The note records the label, the reason, the evidence URL, each check with its re
 (`LABSEC_ACTOR`, default `agent`), the OS user, the UTC date and a **review date** (+90 days). With sources it also records, for each one, its URL,
 the quoted text, the fetch status (`verified`, `not_official`, `quote_in_url`, `duplicate_quote`, `negated`, `no_anchor`, `quote_missing`, `proxied`, `http_error`, `unreachable`, `refused`, `redirected`, `unreadable` or `unavailable`), HTTP status and the anchor found, then the set of
 domains, the organisations (and their independence groups) and the anchors; an auto-accepted claim says `AUTO-ACCEPTED without a human` and ends with the `labsec unmark-fp <id>` revert hint.
+
+### Judgment record
+
+The mechanism decides first. When it rejects **only because the evidence falls short** (not enough source groups, or no anchor) an agent harness records the final decision with `labsec mark-fp <id> --justification <label> --reason "<file:line> - why" --judgment <file.json>`. A coordinator gathers the evidence, two **blind** judgment agents (each reads the code and the sources without seeing the other's answer) give a verdict, and the coordinator writes the record under `$TMPDIR` and passes it. Without a harness a person uses `approve-fp` / `reject-fp`. **labsec cannot prove that the two judges were separate agents**: the record is an audited note in DefectDojo, not a security boundary. A person can audit it with `labsec fp-review` and revert it with `labsec unmark-fp <id>`.
+
+Schema (UTF-8 JSON, at most 64 KiB; anything else is a usage error, exit 1, and nothing is written or fetched):
+
+```json
+{
+  "finding_id": 123,
+  "judges": [
+    {"name": "judge-a", "verdict": "false_positive", "rationale": "At least 40 characters: what the judge read and why it decides so.",
+     "checked": ["Api/Repo.cs:10", "Api/Repo.cs:12-14"]},
+    {"name": "judge-b", "verdict": "false_positive", "rationale": "At least 40 characters, written without seeing judge-a's answer.",
+     "checked": ["Api/Repo.cs:8-20"]}
+  ],
+  "coordinator": {"decision": "accept", "rationale": "At least 40 characters: how the verdicts and the evidence led to the decision."},
+  "evidence": [{"url": "https://docs.python.org/3/library/subprocess.html", "quote": "the exact sentence on the page"}],
+  "code_evidence": ["Api/Repo.cs:10"]
+}
+```
+
+`judges` holds exactly two entries with distinct names; `verdict` is `false_positive` or `true_positive`; `evidence` has at least one `url`/`quote` pair (fetched together with the `--source` pairs); `finding_id` must be the id on the command line; every judge's `checked` and `code_evidence` must include the finding's own file. A record where both judges ruled `true_positive` but the coordinator accepts is rejected as inconsistent.
+
+| Situation | Result |
+| --- | --- |
+| coordinator `reject` | rejected, `coordinator rejected: <rationale>`; nothing is written or fetched |
+| a check (KEV, EPSS, OSV, a verified secret, needs a person, unavailable) | as without a judgment: the judgment **never overrides a check** |
+| the automatic decision accepts | accepted as today; the judgment is recorded too (`judgment_recorded: true`) |
+| the automatic decision rejects, every source is `verified`, `duplicate_quote` or `no_anchor`, at least one `verified` | accepted: marked false positive and closed, `judgment_accepted: true`, `judges_agree: true` or `false` |
+| a source did not answer | transient rejection ("evidence unavailable, retry later") |
+| any other source status (`negated`, `quote_missing`, `not_official`, `quote_in_url`, `proxied`, `refused`, `redirected`, `unreadable`, a 4xx) | rejected with that rule |
+
+The note starts with `JUDGMENT-ACCEPTED (unanimous|split)` and records both judges (name, verdict, rationale, what they checked), the coordinator's rationale, the code evidence, each source with its status, the actor, the OS user, the review date and the `labsec unmark-fp <id>` hint (redacted like every note). `labsec fp-review` lists these claims in `judgment_accepted[]` (id, severity, title, file, line, unanimous or split, actor).
 
 ### `approve-fp`, `reject-fp` (manual overrides of old proposals), `fp-review`
 
@@ -208,7 +244,7 @@ domains, the organisations (and their independence groups) and the anchors; an a
 
 - `LABSEC_OFFLINE=1`: no network check is made and every one (and every source fetch) is `unavailable`, so every claim is rejected with "evidence unavailable, retry later" and nothing is written. It also skips TruffleHog and OSV-Scanner in a lap, and does **not** cover Trivy's database download.
 - KEV, EPSS and OSV answers are cached under `<data root>/evidence/` (files mode 600) for 24 h. If a refresh fails, the last good copy (up to 7 days old) is used and the note says so; an invalid answer never replaces a good cache.
-- The HTTP client ignores proxy environment variables (set `LABSEC_EVIDENCE_PROXY` to use one: then sources are `proxied` and cannot auto-accept a Critical/High, see above), has timeouts, retries twice and caps the size of answers. The User-Agent is generic (`labsecurity-evidence/<version>`).
+- The HTTP client ignores proxy environment variables (set `LABSEC_EVIDENCE_PROXY` to use one: then sources are `proxied` and cannot auto-accept a Critical/High, see above), has timeouts, retries twice and caps the size of answers. The client sends ordinary honest headers: `User-Agent: LabSecurity/<version> (+https://github.com/mdesantis1984/labsecurity)`, `Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.8` and `Accept-Language: en`, never an e-mail address (the CISA site answered 403 to the old `labsecurity-evidence/<version>` agent with `Accept: */*`, and 200 to these).
 - **Only public identifiers leave the machine**: CVE/GHSA ids found in the finding's ids, rule, title and description (to CISA, FIRST and OSV; only the matched ids are used, never the rest of the text) the evidence URL the caller typed and the `--source` URLs being fetched, only if their host is in `config/fp-sources.toml` (the quote and the `--topic` terms are only compared locally). Never code, file paths, project names, component names or versions (`tests/unit/test_evidence.py::test_only_public_identifiers_and_the_evidence_url_leave_the_machine`).
 - TruffleHog only reports **verified** findings in LabSecurity (`--results=verified`), and verification means the detector tries the credential against the provider (for example a call to AWS). That is a known property of the scanner, not of `mark-fp`; the `trufflehog` check itself only asks DefectDojo.
 
@@ -249,7 +285,7 @@ Each confirmed true positive (active, not duplicate, tagged `labsec-triaged-tp`)
 | --- | --- | --- |
 | `labsec.findings/v1` | `findings` | `project`, `filter{view,severity,untriaged,limit}`, `total`, `returned`, `findings[]{id,severity,title,file,line,cwe,rule,tool,status{active,false_p,risk_accepted,mitigated,duplicate},triage,url}` |
 | `labsec.report/v1` | `report` | `project`, `branch`, `run{engagement_id,run_id,url}`, `tools`, `blocked`, `counts`, `blocking[]`, `new_critical_high[]`, `to_confirm[]`, `false_positives[]` (with `reason`, `justification`, `review_by`, `legacy`), `markdown`; `counts` also has `legacy_false_positives`, `to_confirm[]` items have `proposed_fp` |
-| `labsec.mark/v1` | `mark-fp`, `approve-fp`, `reject-fp`, `unmark-fp`, `mark` | `action`, `changed`, `finding`, `reason` (mark-fp); mark-fp also `outcome` (`accepted`/`rejected`/`already_false_positive`, with `legacy`; `proposed` only appears for `approve-fp` re-checks of old proposals), `transient` (true when the rejection is only "evidence unavailable, retry later"), `justification`, `evidence_url`, `checks[]{name,status,detail,source}`, `reasons[]`, `review_by`, and additive `sources[]{url,domain,quote,status,http_status,detail}`, `source_domains[]`, `auto_accepted`; approve-fp `approved_by`, `review_by`; reject-fp `note` |
+| `labsec.mark/v1` | `mark-fp`, `approve-fp`, `reject-fp`, `unmark-fp`, `mark` | `action`, `changed`, `finding`, `reason` (mark-fp); mark-fp also `outcome` (`accepted`/`rejected`/`already_false_positive`, with `legacy`; `proposed` only appears for `approve-fp` re-checks of old proposals), `transient` (true when the rejection is only "evidence unavailable, retry later"), `justification`, `evidence_url`, `checks[]{name,status,detail,source}`, `reasons[]`, `review_by`, and additive `sources[]{url,domain,quote,status,http_status,detail}`, `source_domains[]`, `auto_accepted`, `judgment_accepted`, `judgment_recorded`, `judges_agree` and `judgment{judges[{name,verdict}],agreement,coordinator}` (with `--judgment`); approve-fp `approved_by`, `review_by`; reject-fp `note` |
 | `labsec.fp-review/v1` | `fp-review` | `project`, `today`, `review_due[]`, `legacy[]` (each `id,severity,title,file,line,url,reason,justification,review_by,status`), `auto_accepted[]` (the same plus `actor`, `sources[]` URLs) |
 | `labsec.tasks/v1` | `tasks` | `target`, `mode` (`dry-run`/`written`), `added[]`, `kept[]`, `true_positives`, `changed`, `content`; with `--close`: `closed`, `already_closed`, `commit` |
 | `labsec.verify/v1` | `verify-closed` | `project`, `all_mitigated`, `results[]{id,state,file,line,severity}` |

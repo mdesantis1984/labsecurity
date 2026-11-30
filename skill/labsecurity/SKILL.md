@@ -44,9 +44,10 @@ The first start downloads images and takes a few minutes. DefectDojo is at `http
 
 1. **Never accept risk.** No command does it; do not use the DefectDojo UI or API to set `risk_accepted`. Accepting a risk is
    a human decision.
-2. **You decide through `mark-fp`, nothing else.** It answers `accepted` or `rejected` at once. `labsec approve-fp` is only an optional
-   manual override of old proposals, for a person at a terminal: never run it, never fake a terminal, never retry a rejected
-   claim with another label. A rejected claim means fix the code.
+2. **You decide through `mark-fp`, nothing else.** It answers `accepted` or `rejected` at once. If it rejects only for lack of evidence
+   and you are an agent harness with subagents, record the final decision with `--judgment` (see "False positive with a judgment record" in
+   `references/commands.md`). `labsec approve-fp` is for a person at a terminal: never run it, never fake a terminal, never retry a rejected
+   claim with another label. Otherwise a rejected claim means fix the code. A judgment never overrides a check (KEV, EPSS, OSV, verified secret).
 3. A false positive needs a `--justification` label **and** a reason with `file:line`. No label, no reason, no claim.
    For a Critical or High you decide only through `mark-fp`, with **at least two sources you fetched yourself** (three on the topic path) from the
    official documentation, from different independence groups (only hosts of `config/fp-sources.toml` count; `docs.python.org` and
@@ -56,7 +57,7 @@ The first start downloads images and takes a few minutes. DefectDojo is at `http
    the finding has none, add `--topic <one specific word of its title, description or rule id>` (6+
    characters, a whole word, not a generic one such as `security`, `docker` or `command`): a finding with a CWE/CVE/GHSA that no source names then needs **three** groups; one without any keeps two.
    Hosts match exactly, forums, Q&A, playgrounds and mailing-list pages never count, and NVD/cve.org/MITRE (or OSV/OpenSSF) are
-   one source, not two. If LABSEC_EVIDENCE_PROXY is set, Critical/High claims are rejected.
+   one source, not two. A Medium, Low or Info claim needs at least one verified official source. If LABSEC_EVIDENCE_PROXY is set, Critical/High claims are rejected.
    Never invent a quote, never cite a page you did not read (a quote hidden in the page, negated, or echoed by the URL does not count),
    never use a blog or a free hosting platform, never ask to add a host to the allowlist from here (it is a reviewed pull request), and never fake a terminal or
    look for another way to approve or accept: if the command answers `rejected`, that is the answer (a reason starting "evidence unavailable, retry later" is not a verdict: retry later).
@@ -123,7 +124,7 @@ For each untriaged Critical/High (`labsec findings <project> --blocking --untria
 | Verdict | Action |
 | --- | --- |
 | True positive | `labsec mark <id> --true-positive [--note "..."]`, then a task (Workflow D) |
-| False positive | `labsec mark-fp <id> --justification <label> --reason "<file:line> - why it is not exploitable" [--evidence-url https://...] [--source https://... --quote "<exact text>"]... [--topic TERM]...` |
+| False positive | `labsec mark-fp <id> --justification <label> --reason "<file:line> - why it is not exploitable" [--evidence-url https://...] [--source https://... --quote "<exact text>"]... [--topic TERM]... [--judgment FILE.json]` |
 | Doubt | `labsec mark <id> --to-confirm`, report it as "to confirm", do not claim a false positive |
 
 Labels: `component_not_present`, `vulnerable_code_not_present`, `vulnerable_code_not_in_execute_path`,
@@ -136,10 +137,10 @@ decides at once, with one of two outcomes (plus `already_false_positive`):
 
 | Outcome | Meaning | You do |
 | --- | --- | --- |
-| `accepted` | every check passed and, for Critical/High, `auto_accepted: true` (two official sources of different organisations fetched, showing their quotes and mentioning the finding); Medium/Low/Info need only the checks. The finding is closed as a false positive | list it in your report with its sources (`labsec unmark-fp <id>` reverts; `labsec fp-review` lists the auto-accepted ones for audit) |
+| `accepted` | every check passed and, for Critical/High, `auto_accepted: true` (two official sources of different organisations fetched, showing their quotes and mentioning the finding); Medium/Low/Info need the checks and one verified source; with `--judgment` the result says `judgment_accepted: true`. The finding is closed as a false positive | list it in your report with its sources (`labsec unmark-fp <id>` reverts; `labsec fp-review` lists the auto-accepted ones for audit) |
 | `rejected` (exit 2) | the evidence does not hold the claim: too few groups, no anchor, a quote missing or negated, KEV, high EPSS, OSV, a verified secret, or "evidence unavailable, retry later"; nothing is written and the finding keeps **blocking** | read `reasons[]` (each names the exact rule): fix a source or its quote and run `mark-fp` again once if the claim is really true; otherwise fix the code, or mark it "to confirm". Never retry with another label. If the reason starts "evidence unavailable, retry later", retry later |
 
-`labsec fp-review [<project>]` lists marks past their 90-day review date and **legacy** marks made before evidence checks
+`labsec fp-review [<project>]` lists marks past their 90-day review date, the `judgment_accepted` ones to audit and **legacy** marks made before evidence checks
 existed; they stay valid until a person re-checks them. A finding tagged `labsec-fp-proposed` is an old proposal: run `mark-fp` on it again to decide it.
 
 Judge against the real code, not the tool title: reachability, input source, sanitization and framework protections

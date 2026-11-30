@@ -18,10 +18,10 @@ bin/labsec findings <project> [--new|--open|--blocking] [--severity critical,hig
 bin/labsec report <project> [--run latest] [--pr-body] [--out DIR] [--no-save] [--json]  labsec.report/v1
 bin/labsec mark-fp <dd-id> --justification <label> --reason "<file:line> - why"
                            [--evidence-url https://...] [--source https://... --quote "<exact text>"]... [--topic TERM]...
-                           [--json]                                                      labsec.mark/v1 (docs/TRIAGE.md)
+                           [--judgment FILE.json] [--json]                                                      labsec.mark/v1 (docs/TRIAGE.md)
 bin/labsec approve-fp <dd-id> [--json]      # optional manual override of an OLD proposal, reads /dev/tty  labsec.mark/v1
 bin/labsec reject-fp <dd-id> --note "why" [--json]                                       labsec.mark/v1
-bin/labsec fp-review [<project>] [--json]          # past review, legacy, auto-accepted C/H   labsec.fp-review/v1
+bin/labsec fp-review [<project>] [--json]          # past review, legacy, auto-accepted C/H, judgment-accepted   labsec.fp-review/v1
 bin/labsec unmark-fp <dd-id> [--json]                                                    labsec.mark/v1
 bin/labsec mark <dd-id> (--true-positive [--note T] | --to-confirm) [--json]             labsec.mark/v1
 bin/labsec tasks <project> [--out F | --feature-doc F] [--dry-run] [--json]              labsec.tasks/v1
@@ -39,7 +39,7 @@ forums, Q&A, playgrounds or mailing lists), each fetched over https (port 443, n
 answer, showing its quote as a reader sees it (not hidden, not negated anywhere in its sentence, not echoed by the URL, not
 the same quote twice) and mentioning an anchor of the finding within 500 characters of the quote: its CWE or CVE/GHSA id (one
 of them is the strong path; when no source names the finding's CWE/CVE/GHSA, `--topic TERM` (one whole word of the finding's title, description or rule id, 6+ characters, not a generic word such as
-`security` or `docker`) is the topic path and needs at least 3 groups; a finding with none of those ids keeps 2 groups), and clean automatic checks; otherwise it is `rejected`. `approve-fp` and `reject-fp` only act on proposals left by older versions. Evidence-based, not a security boundary. `--evidence-url` keeps working. See
+`security` or `docker`) is the topic path and needs at least 3 groups; a finding with none of those ids keeps 2 groups), and clean automatic checks (Medium, Low and Info need at least one verified source); otherwise it is `rejected`. `--judgment FILE.json` (a coordinator's record after two blind judgment agents, at most 64 KiB, schema in [TRIAGE.md](TRIAGE.md#judgment-record)) lets the coordinator's `accept` stand when the rules reject only for lack of evidence; it never overrides a check, and without a harness a person uses `approve-fp`/`reject-fp`, which only act on proposals left by older versions. Evidence-based, not a security boundary. `--evidence-url` keeps working. See
 [TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-official-sources).
 Nothing in LabSecurity sets `risk_accepted`: accepting a risk is a human decision.
 

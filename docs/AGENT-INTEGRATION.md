@@ -33,27 +33,36 @@ writes nothing to it.
   "<file:line> - why it is not exploitable"` with one label of component_not_present, vulnerable_code_not_present,
   vulnerable_code_not_in_execute_path, vulnerable_code_cannot_be_controlled_by_adversary,
   inline_mitigations_already_exist, test_only, generated_code or rule_misfire. The labels
-  vulnerable_code_cannot_be_controlled_by_adversary and inline_mitigations_already_exist also need `--evidence-url https://...`. The answer is `accepted` (done), `proposed` or `rejected`
-  (exit 2, nothing written; read which check failed and do not argue with it). A Critical or High claim is accepted
-  only with at least two `--source <https url> --quote "<exact text>"` pairs from official documentation (hosts of `config/fp-sources.toml`) of different
-  organisations, which you fetched and read first, each page mentioning the finding's CWE/CVE/GHSA id next to the quote (a rule id counts only if there is no CWE/CVE/GHSA, and `--topic <one specific word of the finding>` only for a finding with none of them) (LabSecurity fetches them again and checks the quote); you decide only
-  through this command and never fake a terminal. When it stays `proposed`: stop there and tell the human to run `labsec approve-fp <id>` in a terminal. Never run `approve-fp`
-  yourself, never look for a way around it, and never try again with another label to get past a rejection. To withdraw a
-  proposal use `labsec reject-fp <id> --note "<why>"`.
+  vulnerable_code_cannot_be_controlled_by_adversary and inline_mitigations_already_exist also need `--evidence-url https://...`
+  (or a `--source` pair). The answer is `accepted` (done) or `rejected` (exit 2, nothing written; read which check failed
+  and do not argue with it). The mechanism decides: a Critical or High claim is accepted with at least two
+  `--source <https url> --quote "<exact text>"` pairs from official documentation (hosts of `config/fp-sources.toml`) of
+  different organisations, which you fetched and read first, each page mentioning the finding's CWE/CVE/GHSA id next to the
+  quote (a rule id counts only if there is no CWE/CVE/GHSA, and `--topic <one specific word of the finding>` is for a
+  finding whose id no source names, or one with none); a Medium, Low or Info claim needs at least one verified official
+  source. LabSecurity fetches them again and checks the quote. You decide only through this command and never fake a terminal.
+  When the mechanism rejects **only for lack of evidence** (not enough source groups, no anchor, with at least one verified
+  source), an agent harness records the final decision with `--judgment <file.json>`: a coordinator gathers the evidence, two
+  blind judgment agents each read the code and the sources, and the coordinator writes the record (the steps are in the
+  `labsecurity` skill, `references/commands.md`). Without a harness (a plain script, no subagents) a person decides with
+  `labsec approve-fp` / `labsec reject-fp`; do not look for a way around it and never retry with another label to get past a
+  rejection. labsec cannot prove that the judges were separate agents: the record is an audited note in DefectDojo
+  (`labsec fp-review` lists it), not a security boundary. A judgment never overrides a check (KEV, EPSS, OSV, a verified
+  secret, evidence unavailable) or a bad source (negated, quote missing, not official).
 - Never claim as a false positive a secret that TruffleHog verified (it is live: report it and ask to rotate it) or a
-  finding whose CVE is in the CISA KEV catalog (known to be exploited; only a human decides). Never claim one just to
+  finding whose CVE is in the CISA KEV catalog (known to be exploited; no judgment record overrides it). Never claim one just to
   unblock a PR.
 - Never accept a risk (that is a human decision), never mark a false positive without `file:line`, and never read raw
   reports: query only `labsec findings --json` and `labsec report`.
 - Outside the gate, before an ordinary scan (`bin/scan <project>`), ask the user once: "full lap or by category?" and show
   the names from `<LABSECURITY_DIR>/bin/scan --list-categories` (secrets, sast, quality, sca, iac, container, dast, sbom).
   Full lap is the default. `--category secrets,sast` is a partial run: say "PARTIAL, not a pass" in your report.
-- `LABSEC_OFFLINE=1` skips TruffleHog and OSV-Scanner and makes every false-positive claim only `proposed`. Use it only if
+- `LABSEC_OFFLINE=1` skips TruffleHog and OSV-Scanner and makes every false-positive claim `rejected` with "evidence unavailable, retry later". Use it only if
   the user asks, and say so in the report. It does not cover Trivy, which still downloads its vulnerability database.
 - If the lab does not start, the PR is BLOCKED: report the failing checks of `<LABSECURITY_DIR>/bin/scan --doctor`. Do
   not stop, recreate or clean the lab's containers.
 - Put the gate's `pr_body` summary (or `labsec report <project> --pr-body`) in the PR description, and in your final
-  report: verdict, number of blocking findings, false positives marked or proposed with their reasons, findings "to
+  report: verdict, number of blocking findings, false positives marked (and rejected claims) with their reasons, findings "to
   confirm" and tasks created. Never include exploit details or credential values.
 - Read the `labsecurity` skill once per session before using it.
 ```
