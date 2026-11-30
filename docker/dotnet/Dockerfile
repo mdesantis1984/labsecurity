@@ -2,7 +2,7 @@
 # .NET SDK 10.0.404 with SonarScanner for .NET 12.1.0 and three extra Roslyn analyzer packages.
 # Pass 1 (security SARIF for DefectDojo): the SDK's built-in analyzers (CA2100, CA23xx, CA3xxx, CA5xxx) and
 # SecurityCodeScan.VS2019. Pass 2 (quality, SonarQube external issues): AnalysisMode=All, Meziantou.Analyzer, Roslynator.Analyzers.
-FROM mcr.microsoft.com/dotnet/sdk:10.0.404@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d
+FROM mcr.microsoft.com/dotnet/sdk:11.0.100@sha256:2794448a07118a6eaf00f29ab5d2bf44928517ce5ff86505a63a69230374f599
 
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
