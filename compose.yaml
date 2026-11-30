@@ -190,7 +190,7 @@ services:
 
   dd-nginx:
     <<: *no-restart
-    image: docker.io/defectdojo/defectdojo-nginx:3.5.200@sha256:830957d21a5a3bb04ce4a02d7e7c6f88732e4fa087f0bc9d1edd8bbc76f6e134
+    image: docker.io/defectdojo/defectdojo-nginx:3.5.300@sha256:7dfd466466de9f927050416acdf54498e8afc7015c5de2a9e064eaec6991e86a
     depends_on:
       dd-uwsgi:
         condition: service_healthy
