@@ -28,7 +28,7 @@ from labsec.project import UsageError
 MAX_BYTES = 64 * 1024
 MIN_RATIONALE = 40
 MAX_RATIONALE = 2000
-MAX_NAME = 60
+MAX_NAME = 64
 MAX_LOCATIONS = 50
 JUDGES = 2
 VERDICTS = ("false_positive", "true_positive")
@@ -37,7 +37,7 @@ DECISIONS = ("accept", "reject")
 _TOP = ("finding_id", "judges", "coordinator", "evidence", "code_evidence")
 _JUDGE = ("name", "verdict", "rationale", "checked")
 _COORDINATOR = ("decision", "rationale")
-_LOCATION = re.compile(r"^(?P<path>[\w./@+-]*[A-Za-z][\w./@+-]*):(?P<first>\d+)(?:-(?P<last>\d+))?$")
+_LOCATION = re.compile(r"^(?P<path>[\w./@+-]*[A-Za-z][\w./@+-]*):(?P<first>[0-9]+)(?:-(?P<last>[0-9]+))?$")
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,7 @@ class Judgment:
         """The record must be about THIS finding and must show that the code of its file was read."""
         if self.finding_id != finding.get("id"):
             raise UsageError(f"the judgment record is about finding_id {self.finding_id}, not finding {finding.get('id')}")
-        path = _norm(finding.get("file_path"))
+        path = _norm(finding.get("file_path"), finding=True)
         if not path:
             raise UsageError(f"finding {finding.get('id')} has no file path, so a judgment record cannot be tied to its code: a person decides it")
         for judge in self.judges:
@@ -85,18 +85,23 @@ class Judgment:
             raise UsageError("the record is inconsistent: both judges ruled true_positive but the coordinator decided accept (a false positive)")
 
 
-def _norm(path) -> str:
+def _norm(path, *, finding: bool = False) -> str:
+    """A repository-relative path with `/` separators and no `.` segments. An entry that is absolute or climbs out with `..` has no
+    repository-relative form: it normalises to "" and names no file. The finding's own path (`finding=True`) may carry a leading `/`."""
     text = str(path or "").replace("\\", "/").strip()
-    while text.startswith("./"):
-        text = text[2:]
-    return text.lstrip("/")
+    if finding:
+        text = text.lstrip("/")
+    elif text.startswith("/"):
+        return ""
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    return "" if ".." in parts else "/".join(parts)
 
 
 def _names_file(locations, path: str) -> bool:
+    """True when an entry names the finding's file by its exact repository-relative path (`Repo.cs` or `../Api/Repo.cs` is not `Api/Repo.cs`)."""
     for location in locations:
         found = _LOCATION.match(location)
-        other = _norm(found.group("path")) if found else ""
-        if other and (other == path or other.endswith("/" + path) or path.endswith("/" + other)):
+        if found and _norm(found.group("path")) == path:
             return True
     return False
 
@@ -132,6 +137,8 @@ def load(path) -> Judgment:
         raise UsageError("the judgment record must be UTF-8 JSON") from exc
     try:
         data = json.loads(text, object_pairs_hook=_reject_duplicates, parse_constant=_no_constants)
+    except RecursionError as exc:
+        raise UsageError("the judgment record is not valid JSON (nested too deeply)") from exc
     except ValueError as exc:
         raise UsageError(f"the judgment record is not valid JSON ({exc})") from exc
     return parse(data)
@@ -179,6 +186,8 @@ def _judge(value, index: int) -> Judge:
     where = f"judges[{index}]"
     row = _object(value, where, _JUDGE)
     name = _text(row["name"], f"{where}.name", maximum=MAX_NAME)
+    if not name.isprintable():
+        raise UsageError(f"{where}.name must be printable text (no control or invisible characters)")
     if row["verdict"] not in VERDICTS:
         raise UsageError(f"{where}.verdict must be one of: {', '.join(VERDICTS)}")
     rationale = _text(row["rationale"], f"{where}.rationale", MIN_RATIONALE)
@@ -189,8 +198,8 @@ def parse(data) -> Judgment:
     """Validate an already decoded record; raises `UsageError` for anything outside the schema."""
     top = _object(data, "the judgment record", _TOP)
     finding_id = top["finding_id"]
-    if isinstance(finding_id, bool) or not isinstance(finding_id, int):
-        raise UsageError("finding_id must be the DefectDojo finding id (an integer)")
+    if isinstance(finding_id, bool) or not isinstance(finding_id, int) or finding_id < 1:
+        raise UsageError("finding_id must be the DefectDojo finding id (a positive integer)")
     judges = top["judges"]
     if not isinstance(judges, list) or len(judges) != JUDGES:
         raise UsageError(f"judges must hold exactly {JUDGES} judges (two blind judgment agents)")

@@ -397,6 +397,9 @@ def mark_false_positive(
     coordinator's accept stands (JUDGMENT-ACCEPTED). A check (KEV, EPSS, OSV, a verified secret, unavailable) is never overridden."""
     label = ev.validate_justification(justification)
     pairs = ev.validate_sources(sources)
+    if judgment is not None and len(pairs) + len(judgment.evidence) > ev.MAX_SOURCES:
+        raise UsageError(f"give at most {ev.MAX_SOURCES} sources in total: the --source/--quote pairs ({len(pairs)}) and the judgment record's evidence "
+                         f"({len(judgment.evidence)}) are fetched together")
     url = ev.validate_evidence_url(evidence_url, label, bool(pairs) or judgment is not None)
     clean = validate_reason(reason)
     finding = _load(dojo, finding_id)
@@ -704,6 +707,11 @@ def _notes_of(dojo: DojoClient, finding_id: int) -> list[str]:
         return []
 
 
+_NOTE_HEAD = re.compile(
+    r"(?:JUDGMENT-ACCEPTED \((?P<judged>unanimous|split)\) )?LabSecurity [^:\s]+: marked FALSE POSITIVE by the agent\.(?P<auto> AUTO-ACCEPTED without a human \(Critical/High\):)?"
+)
+
+
 def _from_notes(entries: list[str]) -> dict:
     """Newest value of each field recorded by LabSecurity notes (justification, review date, reason, proposal reasons)."""
     record = {"reason": None, "justification": None, "review_by": None, "evidence_url": None, "why": None, "actor": None, "auto_accepted": False, "judgment": None, "sources": []}
@@ -715,9 +723,10 @@ def _from_notes(entries: list[str]) -> dict:
             for end in _NOTE_END:
                 reason = reason.split(end, 1)[0]
             record["reason"] = redact(reason)[:MAX_REASON]
-            record["auto_accepted"] = "AUTO-ACCEPTED" in entry and "marked FALSE POSITIVE" in entry
-            match = re.match(r"JUDGMENT-ACCEPTED \((unanimous|split)\) LabSecurity ", entry)
-            record["judgment"] = match.group(1) if match and "marked FALSE POSITIVE" in entry else None
+            # The markers are read from the head LabSecurity writes (`_fp_note`), never from the free text after it.
+            head = _NOTE_HEAD.match(entry)
+            record["auto_accepted"] = bool(head and head.group("auto"))
+            record["judgment"] = head.group("judged") if head else None
             record["sources"] = re.findall(r"\[\d+\] (https://\S+) \(", entry.split(" Evidence sources:", 1)[1]) if " Evidence sources:" in entry else []
         for key, pattern in (
             ("justification", r"Justification: (\w+)\."),

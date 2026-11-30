@@ -221,7 +221,7 @@ Schema (UTF-8 JSON, at most 64 KiB; anything else is a usage error, exit 1, and 
 }
 ```
 
-`judges` holds exactly two entries with distinct names; `verdict` is `false_positive` or `true_positive`; `evidence` has at least one `url`/`quote` pair (fetched together with the `--source` pairs); `finding_id` must be the id on the command line; every judge's `checked` and `code_evidence` must include the finding's own file. A record where both judges ruled `true_positive` but the coordinator accepts is rejected as inconsistent.
+`judges` holds exactly two entries with distinct names (printable text, 1 to 64 characters, no control characters); `verdict` is `false_positive` or `true_positive`; `evidence` has at least one `url`/`quote` pair (fetched together with the `--source` pairs); `finding_id` must be a positive integer, the id on the command line; every judge's `checked` and `code_evidence` must include the finding's own file by its exact repository-relative path (`Repo.cs:10` or `../Api/Repo.cs:10` does not name `Api/Repo.cs`; entries for other files are allowed; the line is a positive integer or an `a-b` range with `a <= b`). The `--source` pairs and the record's `evidence` together are capped at 5 (exit 1 before any fetch). A record nested too deeply is invalid JSON (exit 1). The markers `AUTO-ACCEPTED` and `JUDGMENT-ACCEPTED` count only at the head of the note, never in the free text. A record where both judges ruled `true_positive` but the coordinator accepts is rejected as inconsistent.
 
 | Situation | Result |
 | --- | --- |
