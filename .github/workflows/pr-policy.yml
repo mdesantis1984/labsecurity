@@ -1,7 +1,11 @@
 name: Pull request policy
 
+# `pull_request`, not `pull_request_target` (zizmor "dangerous-triggers": https://docs.zizmor.sh/audits/#dangerous-triggers).
+# The payload this job reads (title, body, refs, additions, deletions) is in the event file on both triggers and the token is
+# read-only. A pull request from a fork runs its OWN copy of this workflow, so a change to this file is reviewed in the diff
+# like any other change; the policy script is still read from the base commit below.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 
 permissions:
@@ -15,10 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check out trusted policy code
+      - name: Check out the policy code of the base branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
       - name: Validate pull request metadata
         env:
           GH_TOKEN: ${{ github.token }}

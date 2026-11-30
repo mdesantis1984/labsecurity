@@ -23,6 +23,7 @@ Use chained PRs when one cohesive change exceeds 1000 changed lines and can be d
 - Squash work-unit PRs into `develop`, but merge promotion PRs into `main` with a merge commit so future promotions retain a clean common ancestor.
 - Emergency fixes branch from `main`, use `fix/description`, and must be applied back to `develop` after release.
 - Only the maintainers listed in [`.github/CODEOWNERS`](.github/CODEOWNERS) have repository write and merge authority. External contributors work through forks and PRs.
+- `.github/workflows/pr-policy.yml` runs on `pull_request`, not `pull_request_target` (zizmor's recommendation for dangerous triggers). A PR from a fork therefore runs its own copy of the workflow: review every change to a workflow file in the diff like any other change, and never rely on a workflow of the PR to protect itself.
 
 ## Verification
 
