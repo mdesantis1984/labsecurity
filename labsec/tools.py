@@ -47,6 +47,7 @@ printf '<SonarQubeAnalysisProperties xmlns="http://www.sonarsource.com/msbuild/i
 # which the SARIF log would replace.
 while IFS= read -r target; do
   [ -n "$target" ] || continue
+  case "$target" in ./*) ;; *) echo "refusing target without ./ prefix: $target" >&2; exit 2 ;; esac
   dotnet build "$target" --nologo --no-incremental \
     -p:CustomAfterMicrosoftCommonTargets=/opt/labsec/labsec.targets \
     -p:LabsecSarifDir="$LABSEC_SARIF_DIR"
@@ -58,6 +59,7 @@ EXTRA=()
 dotnet sonarscanner begin /k:"$LABSEC_SLUG" /n:"$LABSEC_SLUG" /d:sonar.host.url="$SONAR_HOST_URL" /d:sonar.scm.disabled=true "${EXTRA[@]}" /s:"$SETTINGS"
 while IFS= read -r target; do
   [ -n "$target" ] || continue
+  case "$target" in ./*) ;; *) echo "refusing target without ./ prefix: $target" >&2; exit 2 ;; esac
   dotnet build "$target" --nologo --no-incremental \
     -p:CustomAfterMicrosoftCommonTargets=/opt/labsec/labsec-quality.targets
 done <<< "$LABSEC_TARGETS"
@@ -337,6 +339,8 @@ def resolve_branch(project: Path, requested: str | None) -> tuple[str, str | Non
             raise ValueError(f"branch {requested!r} not found in {project}")
         return requested, proc.stdout.strip()
     branch = git(project, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "HEAD"
+    if not SAFE_REF.match(branch):  # it reaches `gitleaks --log-opts=` and `trufflehog --branch=`: never an option
+        raise ValueError(f"invalid branch name {branch!r} (checked out in {project})")
     commit = git(project, "rev-parse", "HEAD").stdout.strip() or None
     return branch, commit
 
@@ -559,10 +563,11 @@ def run_trivy(ctx: Ctx) -> ToolOutcome:
 
 
 def _dotnet_targets(work: Path) -> list[str]:
+    """Relative targets, always `./`-prefixed so a file name starting with '-' is never read as a dotnet option."""
     solutions = sorted(p for p in work.rglob("*") if p.suffix in (".sln", ".slnx"))
     if solutions:
-        return [str(solutions[0].relative_to(work))]
-    return [str(p.relative_to(work)) for p in sorted(work.rglob("*.csproj"))[:20]]
+        return [f"./{solutions[0].relative_to(work)}"]
+    return [f"./{p.relative_to(work)}" for p in sorted(work.rglob("*.csproj"))[:20]]
 
 
 def run_sonar(ctx: Ctx) -> list[ToolOutcome]:

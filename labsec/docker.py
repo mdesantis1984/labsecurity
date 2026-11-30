@@ -4,12 +4,26 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from labsec.config import Paths
 from labsec.redact import redact
+
+
+def host_executable(name: str) -> str:
+    """Absolute path of a host program, resolved with PATH once per call site; the lab fails closed when it is missing."""
+    found = shutil.which(name)
+    if not found:
+        raise RuntimeError(f"{name} is required on the host (it is not on PATH)")
+    return found
+
+
+def _check_mount_source(src: str) -> None:
+    if ":" in src or "," in src:
+        raise RuntimeError(f"mount source {src!r} must not contain ':' or ',' (it would break the docker -v spec)")
 
 
 @dataclass
@@ -34,7 +48,7 @@ class Compose:
     @property
     def base(self) -> list[str]:
         root = str(self.paths.root)
-        return ["docker", "compose", "--project-directory", root, "-f", f"{root}/compose.yaml"]
+        return [host_executable("docker"), "compose", "--project-directory", root, "-f", f"{root}/compose.yaml"]
 
     def env(self, extra: dict | None = None) -> dict:
         env = dict(os.environ)
@@ -62,6 +76,8 @@ class Compose:
         `credentials` are passed to the container by NAME only (`-e NAME`): the value travels in the
         environment of the docker client process, never in an argument list.
         """
+        for src, _dst, _mode in mounts:
+            _check_mount_source(str(src))
         cmd = self.base + ["--profile", "tools", "run", "--rm", "--no-deps", "-T"]
         if as_host_user:
             cmd += ["--user", f"{self.uid}:{self.gid}"]
@@ -146,4 +162,4 @@ class Compose:
         return sorted(set(proc.stdout.split()))
 
     def image_present(self, image: str) -> bool:
-        return subprocess.run(["docker", "image", "inspect", image], capture_output=True, check=False).returncode == 0
+        return subprocess.run([host_executable("docker"), "image", "inspect", image], capture_output=True, check=False).returncode == 0
