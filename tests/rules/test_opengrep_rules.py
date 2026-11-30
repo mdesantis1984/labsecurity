@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GATED_DIR = ROOT / "rules" / "opengrep"
 OPTIN_DIR = ROOT / "rules" / "optin"
 FIXTURE_DIRS = {GATED_DIR: ROOT / "tests" / "rules", OPTIN_DIR: ROOT / "tests" / "rules-optin"}
-IMAGE = "labsecurity/opengrep:2.0.0-r2"
+IMAGE = "labsecurity/opengrep:2.1.0-r1"
 CWE = re.compile(r"^CWE-\d+: \S")
 
 

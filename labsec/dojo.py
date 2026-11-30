@@ -152,6 +152,11 @@ class DojoClient:
             known[test_id] = "unknown"
         return known[test_id]
 
+    def product_of_finding(self, finding: dict) -> int:
+        """The id of the product a finding belongs to (finding -> test -> engagement -> product)."""
+        test = self._request("GET", f"/api/v2/tests/{int(finding['test'])}/")
+        return self.product_id_of(int(test["engagement"]))
+
     def product_id_of(self, engagement_id: int) -> int:
         return int(self._request("GET", f"/api/v2/engagements/{engagement_id}/")["product"])
 

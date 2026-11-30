@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -57,6 +58,84 @@ def normalize_gitleaks(path: Path) -> int:
             finding["File"] = relativize(finding["File"])
     _write_json(path, findings)
     return len(findings)
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def normalize_trufflehog(path: Path) -> int:
+    """Rewrite a TruffleHog JSON-lines report so it holds no secret value; return the number of results.
+
+    `Raw` and `RawV2` become their SHA-256 (DefectDojo only hashes them to tell secrets apart, so a one-way digest keeps
+    the identity of each finding); `StructuredData`, `SecretParts` and `ExtraData` can carry credential parts or personal
+    data and are emptied. `Redacted` is TruffleHog's own masked form and stays. An empty report becomes `{}`:
+    DefectDojo refuses a zero-byte upload, and its parser reads `{}` as "no findings".
+    """
+    lines = []
+    for text in path.read_text(encoding="utf-8").splitlines():
+        if not text.strip():
+            continue
+        item = json.loads(text)
+        for key in ("Raw", "RawV2"):
+            if item.get(key):
+                item[key] = _digest(str(item[key]))
+        for key in ("StructuredData", "SecretParts", "ExtraData"):
+            if key in item:
+                item[key] = {}
+        for source in ((item.get("SourceMetadata") or {}).get("Data") or {}).values():
+            if isinstance(source, dict) and isinstance(source.get("file"), str):
+                source["file"] = relativize(source["file"])
+        lines.append(json.dumps(item))
+    path.write_text("\n".join(lines) + "\n" if lines else "{}\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+    return len(lines)
+
+
+def normalize_osv(path: Path) -> int:
+    """Make the lockfile paths of an OSV-Scanner report relative to the project root; return the package count."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    packages = 0
+    for result in data.get("results", []):
+        source = result.get("source") or {}
+        if isinstance(source.get("path"), str):
+            source["path"] = relativize(source["path"])
+        packages += len(result.get("packages", []))
+    _write_json(path, data)
+    return packages
+
+
+# Hadolint rules that keep their level (and so block) because their official rule page describes a security risk; the
+# justification of each one, with its URL, is in docs/RULES.md. Every other Hadolint rule is a style or maintenance rule.
+HADOLINT_SECURITY_RULES = frozenset({"DL3002", "DL3020", "DL3026", "DL3064"})
+# DefectDojo 3.5.300 (dojo/tools/hadolint/parser.py:39-50) maps error -> Critical, warning -> High and any other level ->
+# Info. No level maps to Medium, so style rules are reported with the highest level below High: `info`.
+HADOLINT_STYLE_LEVEL = "info"
+_HADOLINT_BLOCKING_LEVELS = frozenset({"error", "warning"})
+
+
+def normalize_hadolint(path: Path) -> dict[str, int]:
+    """Lower the level of Hadolint's style rules so that only the security rules can block.
+
+    The original level stays in the message ("hadolint level: warning, reported as Info: style rule"), so nothing is hidden.
+    Returns how many findings were `security` (kept), `style` (lowered) and `unchanged` (already below High)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    counts = {"security": 0, "style": 0, "unchanged": 0}
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("code"), str):
+            continue
+        level = item.get("level")
+        if item["code"] in HADOLINT_SECURITY_RULES:
+            counts["security"] += 1
+        elif level in _HADOLINT_BLOCKING_LEVELS:
+            note = f"(hadolint level: {level}, reported as Info: style rule, not a Dockerfile security rule)"
+            item["message"] = f"{item.get('message', '')} {note}".strip()
+            item["level"] = HADOLINT_STYLE_LEVEL
+            counts["style"] += 1
+        else:
+            counts["unchanged"] += 1
+    _write_json(path, data)
+    return counts
 
 
 def sarif_level(rule_id: str) -> str:

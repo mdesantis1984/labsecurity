@@ -2,8 +2,11 @@ import json
 
 import pytest
 from fake_dojo import FakeDojo, finding
+from fake_http import clean_evidence
+from test_fp_sources import PAGE_PYTHON, PYTHON, Q_PYTHON
 
 from labsec import cli, commands
+from labsec.evidence import Response
 from labsec.project import resolve_project
 from labsec.triage import TAG_FP, TAG_TP
 
@@ -23,6 +26,7 @@ def dd(monkeypatch, tmp_path):
         tests={1: {"title": "opengrep", "engagement": 10}, 2: {"title": "gitleaks", "engagement": 10}},
     )
     monkeypatch.setattr(commands, "connect", lambda: fake)
+    monkeypatch.setattr(commands, "make_evidence", lambda: clean_evidence({("GET", PYTHON): Response(200, text=PAGE_PYTHON.replace("CWE-89", "CWE-693"))}))  # no network
     return fake
 
 
@@ -66,13 +70,19 @@ def test_report_markdown_json_and_pr_body(dd, capsys):
 
 
 def test_mark_fp_requires_a_valid_reason_and_confirms(dd, capsys):
-    code, out, err = run(capsys, "mark-fp", "2", "--reason", "looks fine")
+    code, out, err = run(capsys, "mark-fp", "4", "--justification", "rule_misfire", "--reason", "looks fine")
     assert code == 1 and "file:line" in err and dd.writes() == []
-    code, out, _ = run(capsys, "mark-fp", "2", "--reason", REASON)
-    assert code == 0 and "marked FALSE POSITIVE: #2 High Api/Program.cs:14" in out and "labsec unmark-fp 2" in out
-    assert dd.store[2]["false_p"] is True and TAG_FP in dd.store[2]["tags"]
-    code, out, _ = run(capsys, "unmark-fp", "2")
-    assert code == 0 and "REVERTED" in out and dd.store[2]["false_p"] is False
+    code, out, _ = run(capsys, "mark-fp", "4", "--justification", "rule_misfire", "--reason", REASON, "--source", PYTHON, "--quote", Q_PYTHON)
+    assert code == 0 and "marked FALSE POSITIVE: #4 Medium" in out and "labsec unmark-fp 4" in out
+    assert dd.store[4]["false_p"] is True and TAG_FP in dd.store[4]["tags"]
+    code, out, _ = run(capsys, "unmark-fp", "4")
+    assert code == 0 and "REVERTED" in out and dd.store[4]["false_p"] is False
+
+
+def test_mark_fp_on_a_high_finding_without_sources_is_rejected(dd, capsys):
+    code, out, err = run(capsys, "mark-fp", "2", "--justification", "rule_misfire", "--reason", REASON)
+    assert code == 2 and out == "" and err.startswith("labsec: REJECTED false positive: #2 High Api/Program.cs:14")
+    assert dd.store[2]["false_p"] is False and dd.store[2]["active"] is True and dd.writes() == []
 
 
 def test_mark_fp_has_no_way_to_omit_the_reason(dd, capsys):
@@ -193,3 +203,11 @@ def test_help_lists_every_subcommand(capsys):
     with pytest.raises(SystemExit):
         commands.build_parser().parse_args(["--help"])
     assert "pre-PR gate" in capsys.readouterr().out
+
+
+def test_mark_fp_help_says_the_justification_is_required(capsys):
+    with pytest.raises(SystemExit) as exc:
+        commands.dispatch(["mark-fp", "--help"])
+    assert exc.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--justification LABEL required:" in out

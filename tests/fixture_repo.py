@@ -241,8 +241,27 @@ def build_fixture(repo: Path) -> None:
     git(repo, "commit", "-q", "-m", "remove settings file")
 
 
+# The file the SQL-injection fix rewrites. It is the only dotnet-analyzers finding the fix removes: Api/Hosting.cs
+# (TLS validation, cookies) and Api/Crypto.cs (MD5, Random) keep theirs, so tests must select the finding by file.
+SQL_FIX_FILE = "Api/Program.cs"
+DOTNET_TOOL = "dotnet-analyzers"
+
+
+def sql_injection_finding(findings: list[dict]) -> dict:
+    """The dotnet-analyzers finding on the file the SQL-injection fix rewrites (CA2100), whatever the listing order."""
+    for finding in findings:
+        if finding.get("tool") == DOTNET_TOOL and finding.get("file") == SQL_FIX_FILE:
+            return finding
+    raise LookupError(f"no {DOTNET_TOOL} finding on {SQL_FIX_FILE} in {len(findings)} findings")
+
+
+def blocking_dotnet_files(findings: list[dict]) -> list[str]:
+    """Sorted files that still carry a dotnet-analyzers finding in a list of blocking findings."""
+    return sorted({str(f.get("file")) for f in findings if f.get("tool") == DOTNET_TOOL})
+
+
 def fix_sql_injection(repo: Path) -> None:
-    write(repo, "Api/Program.cs", PROGRAM_FIXED)
+    write(repo, SQL_FIX_FILE, PROGRAM_FIXED)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "use a parameter")
 

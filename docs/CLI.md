@@ -1,10 +1,12 @@
 # CLI reference
 
 ```text
-bin/scan <project-path> [--json] [--branch NAME]
+bin/scan <project-path> [--json] [--branch NAME] [--category LIST]
+bin/scan --list-categories [--json]
 bin/scan --doctor [--json]
 bin/scan --bootstrap
-bin/labsec <subcommand> ...      # same program (symlink): gate, findings, report, mark-fp, unmark-fp, mark, tasks, verify-closed
+bin/labsec <subcommand> ...      # same program (symlink): gate, findings, report, mark-fp, approve-fp, reject-fp, unmark-fp,
+                                 #   fp-review, mark, tasks, verify-closed
 ```
 
 ## Subcommands
@@ -14,7 +16,12 @@ bin/labsec gate <project> [--branch X] [--json]                      pre-PR gate
 bin/labsec findings <project> [--new|--open|--blocking] [--severity critical,high]
                               [--limit N] [--untriaged] [--run latest] [--json]          labsec.findings/v1 (docs/TRIAGE.md)
 bin/labsec report <project> [--run latest] [--pr-body] [--out DIR] [--no-save] [--json]  labsec.report/v1
-bin/labsec mark-fp <dd-id> --reason "<file:line> - why" [--json]                         labsec.mark/v1
+bin/labsec mark-fp <dd-id> --justification <label> --reason "<file:line> - why"
+                           [--evidence-url https://...] [--source https://... --quote "<exact text>"]... [--topic TERM]...
+                           [--judgment FILE.json] [--json]                                                      labsec.mark/v1 (docs/TRIAGE.md)
+bin/labsec approve-fp <dd-id> [--json]      # optional manual override of an OLD proposal, reads /dev/tty  labsec.mark/v1
+bin/labsec reject-fp <dd-id> --note "why" [--json]                                       labsec.mark/v1
+bin/labsec fp-review [<project>] [--json]          # past review, legacy, auto-accepted C/H, judgment-accepted   labsec.fp-review/v1
 bin/labsec unmark-fp <dd-id> [--json]                                                    labsec.mark/v1
 bin/labsec mark <dd-id> (--true-positive [--note T] | --to-confirm) [--json]             labsec.mark/v1
 bin/labsec tasks <project> [--out F | --feature-doc F] [--dry-run] [--json]              labsec.tasks/v1
@@ -23,8 +30,17 @@ bin/labsec verify-closed <project> <dd-id...> [--json]                          
 ```
 
 Query and triage commands read the DefectDojo API only. Failures with `--json` print `{"schema": "labsec.error/v1", "error": "...", "exit_code": N}`.
-Exit codes: `gate` as below (0 PASS, 1 cannot start, 2 findings, 3 lab/tool failure); `findings`, `report`, `mark*`, `tasks`: 0 ok,
-1 usage or invalid input, 3 lab or DefectDojo failure; `verify-closed` and `tasks --close`: 2 when a finding is not mitigated.
+Exit codes: `gate` as below (0 PASS, 1 cannot start, 2 findings, 3 lab/tool failure); `findings`, `report`, `mark*`, `approve-fp`, `reject-fp`, `fp-review`, `tasks`: 0 ok,
+1 usage or invalid input (for `mark-fp`, also a missing or unknown `--justification`), 3 lab or DefectDojo failure; `verify-closed` and `tasks --close`: 2 when a finding is not mitigated; `mark-fp`: 2 when the claim is rejected (the evidence or the sources do not hold it, or are unavailable).
+`mark-fp --source URL --quote TEXT` (repeatable, in pairs): `mark-fp` always decides, `accepted` or `rejected` (exit 2, nothing written, the reasons name the rule that failed; a feed or source that does not answer says "evidence unavailable, retry later"). A Critical/High (or unknown-severity) false positive is accepted
+only with at least two sources from different independence groups (docs.python.org and peps.python.org are one;
+NVD, cve.org and MITRE are one; OSV and OpenSSF are one) of the official allowlist `config/fp-sources.toml` (exact hosts, no
+forums, Q&A, playgrounds or mailing lists), each fetched over https (port 443, not through `LABSEC_EVIDENCE_PROXY`) with a 2xx
+answer, showing its quote as a reader sees it (not hidden, not negated anywhere in its sentence, not echoed by the URL, not
+the same quote twice) and mentioning an anchor of the finding within 500 characters of the quote: its CWE or CVE/GHSA id (one
+of them is the strong path; when no source names the finding's CWE/CVE/GHSA, `--topic TERM` (one whole word of the finding's title, description or rule id, 6+ characters, not a generic word such as
+`security` or `docker`) is the topic path and needs at least 3 groups; a finding with none of those ids keeps 2 groups), and clean automatic checks (Medium, Low and Info need at least one verified source); otherwise it is `rejected`. `--judgment FILE.json` (a coordinator's record after two blind judgment agents, at most 64 KiB, schema in [TRIAGE.md](TRIAGE.md#judgment-record)) lets the coordinator's `accept` stand when the rules reject only for lack of evidence; it never overrides a check, and without a harness a person uses `approve-fp`/`reject-fp`, which only act on proposals left by older versions. Evidence-based, not a security boundary. `--evidence-url` keeps working. See
+[TRIAGE.md](TRIAGE.md#criticalhigh-accepted-from-official-sources).
 Nothing in LabSecurity sets `risk_accepted`: accepting a risk is a human decision.
 
 ## Exit codes
@@ -35,6 +51,10 @@ Nothing in LabSecurity sets `risk_accepted`: accepting a risk is a human decisio
 | 1 | usage error or invalid `.appsec.yml` | - | - |
 | 2 | completed with blocking findings | - | - |
 | 3 | lab or tool failure (treat as BLOCKED) | a check failed | failed |
+
+A partial run (`--category`, see [Scans by category](#scans-by-category)) uses the same codes, and its **0 is not a pass**: it
+only says that the selected tools found nothing blocking. `partial: true` in the JSON and the `PARTIAL RUN - not a pass`
+line in the text say so; only `bin/labsec gate` answers PASS. An unknown category exits 1 before anything runs.
 
 A finding is **blocking** when it is open (active, not a duplicate) anywhere in the project's DefectDojo product, has
 severity Critical or High, and is neither a false positive nor risk-accepted. The gate looks at everything still open, not
@@ -72,19 +92,102 @@ only at what the current run introduced, so a second run over unchanged code kee
 | `project`, `branch` | string | project slug and branch label |
 | `run_id` | string | UTC timestamp `YYYYMMDDTHHMMSSZ`; names the run folder |
 | `engagement_url` | string or null | null when nothing was imported |
-| `tools[].name` | string | `opengrep`, `gitleaks`, `trivy`, `sonarqube`, `dotnet-analyzers`, `zap` |
+| `tools[].name` | string | `opengrep`, `gitleaks`, `trufflehog`, `trivy`, `osv-scanner`, `zizmor`, `hadolint`, `syft`, `eslint`, `sonarqube`, `dotnet-analyzers`, `zap` (see "Tools") |
 | `tools[].status` | string | `ok`, `failed` or `skipped` |
 | `tools[].findings` | integer | findings in the imported report |
 | `tools[].reason` | string, optional | present for `failed` and `skipped` |
+| `tools[].artifact` | string, optional | path of a file kept in the run folder and never imported: the Syft SBOM (CycloneDX JSON) |
 | `counts.new` | integer | active, non-duplicate findings first seen in this run's engagement |
 | `counts.open` | integer | open findings in the whole product |
 | `counts.closed` | integer | findings closed (mitigated) by this run because they are gone |
 | `counts.blocking` | object | open blocking findings by severity |
 | `blocking_findings[]` | array | `id`, `severity`, `title`, `file`, `line` (nullable), `cwe` (nullable), `tool` |
 | `errors` | array of strings | lab or tool failures; any entry or a `failed` tool makes the exit code 3 |
+| `partial` | boolean | additive. `true` when some category was not evaluated (a `--category` run); `false` on the full lap. Absent in the summary of a run that stopped before the lap (usage error, lab not ready) |
+| `categories` | object | additive. `selected` and `not_evaluated`: category names (see [Scans by category](#scans-by-category)). A partial run never reports "no findings" for what it did not run |
+| `blocking_split` | object, partial runs only | additive. `from_tools_run` and `from_tools_not_run`: how many of `blocking_findings` come from tools of this run and how many are older findings of tools that did not run |
 
 No credential value ever appears in the output: Gitleaks runs with `--redact`, and tokens are passed to the tools by
 environment variable only.
+
+## Tools
+
+One table in `labsec/tools.py` (`TOOLS`) lists every tool with its runner, category and DefectDojo scan type.
+
+| Tool | Category | Runs when | DefectDojo scan type |
+| --- | --- | --- | --- |
+| `opengrep` | sast | a language with rules is detected | Semgrep JSON Report |
+| `eslint` | sast | TypeScript or JavaScript is detected | ESLint Scan |
+| `dotnet-analyzers` | sast | C# is detected (comes out of the SonarQube step) | SARIF |
+| `gitleaks` | secrets | always (history of the branch) | Gitleaks Scan |
+| `trufflehog` | secrets | online; same scope as Gitleaks; only results the provider **verified** | Trufflehog Scan (verified is Critical) |
+| `trivy` | sca (also iac, container) | always | Trivy Scan |
+| `osv-scanner` | sca | online and the scope has a lockfile or manifest | OSV Scan |
+| `zizmor` | iac | the scope has `.github/workflows/*.yml`; offline audits only, no GitHub token | SARIF (its own DefectDojo test type, `zizmor Scan (SARIF)`, from the SARIF driver name) |
+| `hadolint` | iac | the scope has a `Dockerfile`, `*.Dockerfile` or `Containerfile` | Hadolint Dockerfile check (only the security rules `DL3002`, `DL3020`, `DL3026`, `DL3064` keep a blocking level; the rest import as Info, see [RULES.md](RULES.md#hadolint-which-rules-block)) |
+| `syft` | sbom | always; writes `syft-sbom.cdx.json` in the run's `raw/` folder, nothing is imported | none |
+| `sonarqube` | quality | always | SonarQube Scan |
+| `zap` | dast | `.appsec.yml` declares a target | ZAP Scan |
+
+A tool with nothing to look at is `skipped` with a reason (for example `no .github/workflows in scope`), never `failed`.
+`LABSEC_OFFLINE=1` skips TruffleHog (`offline: verification needs the provider`) and OSV-Scanner (`offline: OSV-Scanner
+queries api.osv.dev`) and turns off the network checks of `mark-fp`. It does **not** cover Trivy: Trivy downloads its
+vulnerability database at runtime (its command has no `--skip-db-update`; the copy is cached in
+`<cache dir>/tool-cache/trivy`), so Trivy still uses the network, whatever the switch says. Opengrep, ESLint, Gitleaks,
+zizmor, Hadolint and Syft run with `network_mode: none` in `compose.yaml`. The gate requires TruffleHog and Syft when online,
+OSV-Scanner when online and the scope has a lockfile, Hadolint when the scope has a Dockerfile and zizmor when it has
+workflows; a skip for one of these reasons never fails the gate. Each tool imports into its own DefectDojo test, and
+DefectDojo closes old findings per test type, so one tool's import never closes another tool's findings. Existing
+products only gain new tests, and `labsec.summary/v1` only gains the optional `tools[].artifact` field.
+
+TruffleHog results are written to `raw/trufflehog.jsonl` without the credential value: `Raw` and `RawV2` are replaced by
+their SHA-256 and `StructuredData`, `SecretParts` and `ExtraData` are emptied before anything is imported or summarized.
+
+## Scans by category
+
+```bash
+bin/scan <project> --category secrets,sast        # a comma list; the option can also be repeated
+bin/scan --list-categories [--json]               # labsec.categories/v1: name, description, tools, also
+```
+
+Without `--category` every category runs: today's full lap, unchanged. A tool runs when **any** of its categories is
+selected, in the usual order (ESLint before SonarQube). The names are case-insensitive; an unknown or empty name exits 1
+with the valid list and nothing runs or imports.
+
+| Category | Tools | What it covers |
+| --- | --- | --- |
+| `secrets` | `gitleaks`, `trufflehog` | credentials in the code and the history; verified ones are Critical |
+| `sast` | `opengrep`, `eslint`, `dotnet-analyzers` | static analysis of the source |
+| `quality` | `sonarqube` | code quality and maintainability |
+| `sca` | `trivy`, `osv-scanner` | known vulnerabilities in dependencies |
+| `iac` | `zizmor`, `hadolint`, `trivy` (config) | Dockerfiles, GitHub Actions workflows, configuration |
+| `container` | `trivy` (config) | container configuration findings |
+| `dast` | `zap` | dynamic scan of a loopback target declared in `.appsec.yml` |
+| `sbom` | `syft` | CycloneDX SBOM saved in the run folder |
+
+- **Trivy always runs whole** (`vuln,misconfig`) when any of `sca`, `iac` or `container` is selected, and its tool row says
+  so. Its scanners share one DefectDojo test, so a run limited to one scanner would close the other scanner's findings
+  on import.
+- **`--category quality` also runs ESLint** on a TypeScript or JavaScript project, because SonarQube reads ESLint's report
+  as external issues and would otherwise close them on import. ESLint is then not imported and its summary row is `skipped` ("category not selected"); if it
+  fails, the run lists it as `failed` (reason starts with "ran only to feed SonarQube external issues", exit 3) and SonarQube
+  does not receive the external issues.
+- **SonarQube** is required only when the run uses it: `quality`, or `sast` on a C# project (the .NET step feeds it). On
+  a project without C#, a `sast` or `secrets` run works with SonarQube down. DefectDojo is always required.
+  ESLint's report feeds SonarQube only when ESLint ran in the same lap; without it SonarQube simply gets no external issues.
+- **Tools that were not selected** appear in `tools` with status `skipped` and reason `category not selected`, so the table
+  stays complete. `dotnet-analyzers` still appears only on C# projects.
+- **DefectDojo**: only the selected tools import. DefectDojo closes old findings per test type, so findings of tools that
+  did not run stay exactly as they were.
+- **Blocking**: `counts.blocking` and `blocking_findings` stay product-wide, as on the full lap, so a partial run can exit 2
+  because of an older finding of a tool it did not run; `blocking_split` separates the two, and the text line says
+  `product-wide: N from tools run, M from tools not run`.
+- **Exit code**: unchanged (0, 2, 3). A clean partial run exits 0 on purpose: a new code would break every script that
+  already reads 0/1/2/3, and 3 means "lab or tool failure". The signal that it is not a pass is `partial: true`, the
+  `PARTIAL RUN - not a pass. Not evaluated: ...` line and the fact that the gate refuses partial results
+  ([GATE.md](GATE.md)). Never treat the exit code 0 of a `--category` run as a pass.
+- `.appsec.yml` has no `categories` key (the file schema is unchanged; an unknown key is rejected): the choice belongs to
+  the person running the scan.
 
 ## `labsec.doctor/v1` (`scan --doctor --json`)
 
@@ -131,7 +234,9 @@ the project:
   What the repository's own `.gitignore` hides is never copied: linked worktrees under `.worktrees/`, local SDKs such as
   `.toolchain/`, package caches, build output. Untracked nested repositories and submodule checkouts are skipped too.
 - **Outside git**: every file except the built-in directories (`.git`, `node_modules`, `bin`, `obj`, `dist`, `.angular`).
-- **Gitleaks** is unchanged: it scans the history of the branch (`git` mode) or, outside git, the work copy.
+- **Gitleaks** is unchanged: it scans the history of the branch (`git` mode) or, outside git, the work copy. **TruffleHog**
+  uses the same scope. For a **linked worktree** (`git worktree add`), whose `.git` is a file pointing into the main
+  repository, both tools also get the main repository's `.git` mounted read-only at its own path, so the history can be read.
 
 On top of that, files are left out in three layers; each one is counted under its own reason in the run summary:
 

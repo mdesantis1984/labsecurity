@@ -1,7 +1,8 @@
-# ZAP stable 2.17.0 plus the beta scan rule add-ons (not bundled in the stable image).
-# Versions, URLs and SHA-256 come from the ZAP marketplace manifest (zaproxy/zap-admin ZapVersions-2.17.xml), verified 2026-11-17.
+# ZAP stable 2.17.1 (a security release) plus the beta scan rule add-ons (not bundled in the stable image).
+# Versions, URLs and SHA-256 come from the ZAP marketplace manifest (zaproxy/zap-admin ZapVersions-2.17.xml), verified 2026-11-29;
+# pscanrulesBeta v50 and ascanrulesBeta v67 are still the latest releases in zaproxy/zap-extensions and both declare not-before-version 2.17.0.
 # Alpha rule packs are NOT installed: alpha means experimental and unstable by ZAP's own definition.
-FROM docker.io/zaproxy/zap-stable:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
+FROM docker.io/zaproxy/zap-stable:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
 
 ARG PSCANRULES_BETA_VERSION=50
 ARG PSCANRULES_BETA_SHA256=a979f7cd5d8be10e0338b417e006ec1e2f6ec79101010d570ddb5199892e921b

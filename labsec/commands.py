@@ -1,24 +1,25 @@
-"""Subcommands of `labsec`: findings, report, mark-fp, unmark-fp, mark, tasks, verify-closed, gate.
+"""Subcommands of `labsec`: findings, report, mark-fp, approve-fp, reject-fp, unmark-fp, fp-review, mark, tasks, verify-closed, gate.
 
 All of them read and write DefectDojo through its API only (never raw reports), print compact text by default and a
 versioned JSON document with `--json`. Exit codes: 0 ok | 1 usage or unknown object | 2 the answer is "no"
-(blocked, not mitigated) | 3 lab failure.
+(blocked, not mitigated, a false positive rejected by the evidence checks) | 3 lab failure.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
-from labsec import __version__, report, tasks, triage
+from labsec import __version__, evidence, judgment, report, tasks, triage
 from labsec.config import Paths
 from labsec.dojo import DojoError
 from labsec.project import LabNotReady, UsageError, connect, resolve_project
 from labsec.redact import redact
 
-SUBCOMMANDS = ("findings", "report", "mark-fp", "unmark-fp", "mark", "tasks", "verify-closed", "gate")
+SUBCOMMANDS = ("findings", "report", "mark-fp", "approve-fp", "reject-fp", "unmark-fp", "fp-review", "mark", "tasks", "verify-closed", "gate")
 ERROR_SCHEMA = "labsec.error/v1"
 
 EXAMPLES = """\
@@ -27,7 +28,11 @@ examples:
   labsec findings my-app --new --untriaged          new findings that still need a verdict
   labsec report my-app                              markdown report for the conversation; also saved under the data root
   labsec report my-app --pr-body                    counts and links for a PR description
-  labsec mark-fp 123 --reason "Api/Repo.cs:42 - the value is a compile-time constant"
+  labsec mark-fp 123 --justification rule_misfire --reason "Api/Repo.cs:42 - the value is a compile-time constant"
+  labsec mark-fp 123 --justification rule_misfire --reason "..." --source https://docs.python.org/... --quote "exact text" --source https://docs.docker.com/... --quote "exact text"
+  labsec mark-fp 123 --justification rule_misfire --reason "..." --judgment $TMPDIR/judgment.json   a coordinator's record after two blind judges
+  labsec approve-fp 123                             optional manual override, in a terminal: only for a proposal an older version left behind
+  labsec fp-review my-app                           past review date, legacy marks, auto-accepted Critical/High
   labsec mark 124 --true-positive                   confirmed against the real code
   labsec tasks my-app --out my-app/odd/tasks/security-findings.md
   labsec verify-closed my-app 124 125               after a re-run: which ones are mitigated?
@@ -75,9 +80,56 @@ def build_parser() -> argparse.ArgumentParser:
                         "(never inside the scanned repository or LabSecurity's repository)")
     p.add_argument("--no-save", action="store_true", help="print only; write no report files")
 
-    p = add("mark-fp", "mark a finding as false positive; needs a file:line reason", project=False)
+    p = add("mark-fp", "claim a false positive: checked against public data and decided at once: accepted or rejected (exit 2, nothing written)", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
+    p.add_argument("--justification", metavar="LABEL",
+                   help="required: why it is a false positive, one of: " + ", ".join(evidence.JUSTIFICATIONS)
+                   + f" (OpenVEX: {evidence.OPENVEX_URL})")
     p.add_argument("--reason", required=True, help='"<file:line> - why it is not exploitable"')
+    p.add_argument("--evidence-url", metavar="URL",
+                   help="https document backing the claim (must answer); required for "
+                        + " and ".join(sorted(evidence.EVIDENCE_REQUIRED)) + " unless a --source/--quote pair is given")
+    p.add_argument("--source", action="append", metavar="URL",
+                   help="https page of an OFFICIAL source that backs the claim (only hosts of config/fp-sources.toml count: "
+                        "docs.python.org, docs.docker.com, owasp.org, cwe.mitre.org, ...; exact hosts, never forums, Q&A, playgrounds "
+                        "or mailing lists); repeat it, each followed by its --quote. "
+                        "A Critical/High (or unknown-severity) false positive is accepted only with at least 2 "
+                        "sources from different independence groups (docs.python.org and peps.python.org are one; NVD, cve.org and "
+                        "MITRE are one; OSV and OpenSSF are one), each fetched with a 2xx answer (not through LABSEC_EVIDENCE_PROXY), "
+                        "showing its quote as a reader sees it (not hidden, not negated anywhere in its sentence, not echoed by the "
+                        "URL, not the same quote twice) and mentioning an anchor of the finding within 500 characters of the quote "
+                        "(its CWE or CVE/GHSA id; or, when no source names it, a --topic and then at least 3 groups; a finding with "
+                        "no such id: a rule id or a --topic and 2 groups), and clean automatic checks. Otherwise the claim is "
+                        "rejected (exit 2, nothing written) with the rule that failed: fix the code. Evidence-based, not a security boundary")
+    p.add_argument("--quote", action="append", metavar="TEXT",
+                   help="the exact sentence (20 to 400 characters) the page of the matching --source contains; tags, "
+                        "entities, case and spacing are ignored when it is looked up")
+    p.add_argument("--topic", action="append", metavar="TERM",
+                   help="the topic path: one word (6+ characters, not a generic one such as security, docker or command) that is a "
+                        "whole word of the finding's title, description or rule id; every counted source page must contain it near "
+                        "its quote. For a finding with a CWE, CVE or GHSA id that no source names near its quote this needs at least "
+                        "3 groups; for a finding without one, 2; repeatable")
+
+    p.add_argument("--judgment", metavar="FILE",
+                   help="a JSON judgment record (at most 64 KiB, UTF-8) written by a coordinator after two blind judges (exactly two judgment agents): "
+                        '{"finding_id": N, "judges": [{"name", "verdict": "false_positive"|"true_positive", "rationale" (40+ characters), '
+                        '"checked": ["path:line", ...]} x2, distinct names], "coordinator": {"decision": "accept"|"reject", "rationale" (40+)}, '
+                        '"evidence": [{"url": "https://...", "quote": "..."}, ...], "code_evidence": ["path:line", ...]}; every judge\'s '
+                        "checked and code_evidence must include the finding's own file. A coordinator reject rejects the claim. When the automatic rules reject only "
+                        "for lack of evidence (not enough groups, no anchor) and at least one official source is verified, the coordinator's accept "
+                        "stands and everything is recorded in the DefectDojo note. A check (KEV, EPSS, OSV, a verified secret, unavailable) or a "
+                        "bad source (negated, missing quote, not official...) is never overridden. labsec cannot prove the judges were separate "
+                        "agents: the record is audited, not a security boundary. Without a harness a person decides (approve-fp)")
+
+    p = add("approve-fp", "optional manual override: approve a proposal an older version left behind (a person, in an interactive terminal)", project=False)
+    p.add_argument("id", type=int, help="DefectDojo finding id")
+
+    p = add("reject-fp", "withdraw an old proposed false positive; the finding stays open and to confirm", project=False)
+    p.add_argument("id", type=int, help="DefectDojo finding id")
+    p.add_argument("--note", required=True, help="why the proposal is withdrawn")
+
+    p = add("fp-review", "false positives past their review date, legacy marks with no evidence and the auto-accepted Critical/High ones to audit (labsec.fp-review/v1)", project=False)
+    p.add_argument("project", nargs="?", help="project directory or product slug (default: every product)")
 
     p = add("unmark-fp", "revert a false-positive mark made by LabSecurity", project=False)
     p.add_argument("id", type=int, help="DefectDojo finding id")
@@ -104,6 +156,66 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def make_evidence() -> evidence.Evidence:
+    return evidence.Evidence()
+
+
+TTY_PATH = "/dev/tty"
+MAX_ANSWER = 64
+
+
+def _interactive() -> bool:
+    """True only when a person is at a terminal: stdin and stdout are both TTYs."""
+    return bool(sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def _tty_answer(prompt: str, path: str | None = None) -> str:
+    """Ask on the controlling terminal and read the answer from it, never from stdin: a pty wired to stdin and stdout by
+    another process is not the terminal of a person. Refuses when the device cannot be opened (no controlling terminal)."""
+    path = path or TTY_PATH
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    except OSError as exc:
+        raise UsageError(
+            f"approve-fp needs a controlling terminal: {path} cannot be opened ({exc.strerror or exc}); a person must run it, an agent cannot"
+        ) from exc
+    try:
+        os.write(fd, prompt.encode("utf-8", "replace"))
+        line = bytearray()
+        while len(line) < MAX_ANSWER:
+            byte = os.read(fd, 1)
+            if not byte or byte == b"\n":
+                break
+            line += byte
+        return line.decode("utf-8", "replace").strip()
+    finally:
+        os.close(fd)
+
+
+def _approve(dojo, args, as_json: bool) -> int:
+    """`approve-fp` is human-only: it needs a terminal, re-runs the evidence checks and takes the finding id typed back on
+    /dev/tty. There is no bypass."""
+    if not _interactive():
+        raise UsageError("approve-fp needs an interactive terminal (stdin and stdout): a person must run it, an agent cannot")
+    proposal = triage.proposal(dojo, args.id)
+    recheck = triage.recheck_proposal(dojo, args.id, make_evidence())
+    if recheck["outcome"] == "rejected":
+        if as_json:
+            _print_json(triage.recheck_result(recheck))
+        else:
+            print(f"labsec: {redact(triage.render_recheck_refusal(recheck))}", file=sys.stderr)
+        return 2
+    shown = sys.stderr if as_json else sys.stdout
+    print(triage.render_proposal_text(proposal), file=shown)
+    print(triage.render_recheck_text(recheck), file=shown)
+    typed = _tty_answer(f"Type the finding id ({args.id}) to approve this false positive: ")
+    if typed != str(args.id):
+        raise UsageError(f"the id typed did not match {args.id}: nothing was approved")
+    result = triage.approve_false_positive(dojo, args.id)
+    print(json.dumps(result, indent=2, ensure_ascii=False) if as_json else triage.render_mark_text(result))
+    return 0
+
+
 def _error(message: str, as_json: bool, code: int) -> int:
     clean = redact(message)
     if as_json:
@@ -113,7 +225,21 @@ def _error(message: str, as_json: bool, code: int) -> int:
     return code
 
 
+GATE_NO_CATEGORIES = "the gate always runs the full lap: it has no --category or --list-categories option (use `scan --category` for a partial run)"
+
+
+def _category_option(argv: list[str]) -> bool:
+    """True when `argv` carries `--category`, `--list-categories` or an abbreviation of them (argparse accepts prefixes)."""
+    for arg in argv:
+        name = arg.split("=", 1)[0]
+        if len(name) > 3 and name.startswith("--") and ("--category".startswith(name) or "--list-categories".startswith(name)):
+            return True
+    return False
+
+
 def dispatch(argv: list[str]) -> int:
+    if argv[:1] == ["gate"] and _category_option(argv):
+        return _error(GATE_NO_CATEGORIES, "--json" in argv, 1)
     args = build_parser().parse_args(argv)
     as_json = args.json
     if args.command == "gate":
@@ -170,9 +296,28 @@ def _run(args, as_json: bool) -> int:
         else:
             print(report.render_pr_body(data) if args.pr_body else report.render_markdown(data))
         return 0
-    if command in ("mark-fp", "unmark-fp", "mark"):
+    if command == "approve-fp":
+        return _approve(dojo, args, as_json)
+    if command == "fp-review":
+        slug = resolve_project(args.project).slug if args.project else None
+        data = triage.fp_review(dojo, slug)
+        print(json.dumps(data, indent=2, ensure_ascii=False) if as_json else triage.render_fp_review_text(data))
+        return 0
+    if command in ("mark-fp", "unmark-fp", "mark", "reject-fp"):
         if command == "mark-fp":
-            result = triage.mark_false_positive(dojo, args.id, args.reason)
+            record = judgment.load(args.judgment) if args.judgment else None
+            result = triage.mark_false_positive(
+                dojo, args.id, args.reason, justification=args.justification, evidence_url=args.evidence_url,
+                sources=evidence.pair_sources(args.source, args.quote), topics=args.topic, judgment=record, runner=make_evidence(),
+            )
+            if result["outcome"] == "rejected":
+                if as_json:
+                    _print_json(result)
+                else:
+                    print(f"labsec: {redact(triage.render_rejected_text(result))}", file=sys.stderr)
+                return 2
+        elif command == "reject-fp":
+            result = triage.reject_false_positive(dojo, args.id, args.note)
         elif command == "unmark-fp":
             result = triage.unmark_false_positive(dojo, args.id)
         elif args.true_positive:

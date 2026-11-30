@@ -1,0 +1,159 @@
+# Official sources LabSecurity accepts as evidence for a Critical/High false positive (`labsec mark-fp --source`).
+#
+# A source counts only when its host is listed here by EXACT name: `docs.python.org` does not cover `a.docs.python.org`, and
+# `www.cisa.gov` is a different entry from `cisa.gov`. An entry may set `subdomains = true` to cover every subdomain, but only
+# for an organisation where every subdomain is official documentation, and the line above it must say why (no entry needs it
+# today). Internationalized (xn--) hosts are never accepted.
+#
+# Paths: a page whose path contains a denied segment is never official, whatever its host. `deny_paths` below is the global list
+# of user-content paths; an entry adds its own `deny_paths` (blogs that take guest posts, wikis anyone edits, ...). A rule ending
+# in `/` matches a whole path segment (`/r/` matches `/r/x`, not `/reference/`); a rule without it matches any segment that
+# starts with it (`/forum` matches `/forum`, `/forums/`). Matching ignores case, percent-encoding and dot segments.
+#
+# Independence: two sources of the same `group` count as ONE independent source, however many hosts or organisations they
+# have. `group` defaults to `org`; mirrors of one registry (NVD, cve.org, MITRE CVE/CWE) share the group "CVE registry" and OSV
+# and OpenSSF share one group, because they republish the same records.
+#
+# What belongs here: documentation and standards published by the organisation that owns the technology (or the public
+# vulnerability databases). What does not: forums, mailing lists, Q&A sites, playgrounds, user profiles, wikis anyone edits,
+# blogs that accept guest posts, package registries, and anything on a platform where anyone can publish (github.io,
+# readthedocs.io, medium.com, gist.github.com, hub.docker.com, ...): list the exact documentation host, never the bare domain of
+# a company that also hosts user content. Hosts such as discuss.kubernetes.io, community.first.org or lists.postgresql.org
+# are NOT on this list on purpose.
+#
+# This is data, not code: adding or removing a line is a reviewed pull request (see docs/TRIAGE.md). A missing, unreadable or
+# malformed file makes every source `not_official`, so the claim stays proposed for a human.
+
+# User-content paths, for every host: Q&A, playgrounds, mailing-list archives, forums, community areas, user pages.
+deny_paths = [
+    "/answers/", "/questions/", "/playground", "/message-id/", "/list/", "/lists/", "/forum", "/forums/", "/community",
+    "/discussions", "/r/", "/u/", "/user/", "/users/",
+]
+
+[[source]]
+org = "Python Software Foundation"
+hosts = ["docs.python.org", "peps.python.org"]
+
+[[source]]
+org = "Docker, Inc."
+hosts = ["docs.docker.com"]
+
+[[source]]
+org = "GitHub, Inc."
+hosts = ["docs.github.com", "securitylab.github.com"]
+
+[[source]]
+org = "OWASP Foundation"
+hosts = ["owasp.org", "cheatsheetseries.owasp.org"]
+# /www-community/ is a wiki-like area anyone can edit by pull request; /blog/ takes guest posts. The Top 10, the cheat sheets and the project pages stay.
+deny_paths = ["/www-community/", "/blog/", "/www-chapter", "/www-project"]
+
+[[source]]
+org = "The MITRE Corporation (CWE)"
+group = "CVE registry"
+hosts = ["cwe.mitre.org"]
+
+[[source]]
+org = "CVE Program"
+group = "CVE registry"
+hosts = ["cve.org", "www.cve.org"]
+
+[[source]]
+org = "NIST"
+group = "CVE registry"
+hosts = ["nvd.nist.gov", "csrc.nist.gov"]
+
+[[source]]
+org = "CISA"
+hosts = ["cisa.gov", "www.cisa.gov"]
+
+[[source]]
+org = "FIRST.org"
+hosts = ["first.org", "www.first.org"]
+
+[[source]]
+org = "OSV (OpenSSF / Google)"
+group = "OSV and OpenSSF"
+hosts = ["osv.dev"]
+
+[[source]]
+org = "Open Source Security Foundation"
+group = "OSV and OpenSSF"
+hosts = ["openssf.org"]
+# The blog takes posts from members and guests; the specifications and guides do not.
+deny_paths = ["/blog/"]
+
+[[source]]
+org = "Microsoft"
+hosts = ["learn.microsoft.com", "msrc.microsoft.com"]
+# /samples/ and /collections/ are community-published; Microsoft Q&A lives under /answers/ (global list).
+deny_paths = ["/samples/", "/collections/"]
+
+[[source]]
+org = "Mozilla"
+hosts = ["developer.mozilla.org"]
+# The playground and user profiles are user content.
+deny_paths = ["/play", "/profiles/"]
+
+[[source]]
+org = "OpenJS Foundation"
+hosts = ["nodejs.org", "eslint.org"]
+
+[[source]]
+org = "Oracle"
+hosts = ["docs.oracle.com"]
+
+[[source]]
+org = "The Kubernetes Authors (CNCF)"
+hosts = ["kubernetes.io"]
+# The blog takes community guest posts; the docs do not. discuss.kubernetes.io (the forum) is a different host and not listed.
+deny_paths = ["/blog/"]
+
+[[source]]
+org = "RFC Editor"
+group = "IETF and RFC Editor"
+hosts = ["rfc-editor.org", "www.rfc-editor.org"]
+
+[[source]]
+org = "IETF"
+# Publishes the same RFCs as the RFC Editor (one group). Internet-Drafts can be submitted by anyone: never a source.
+group = "IETF and RFC Editor"
+hosts = ["datatracker.ietf.org"]
+deny_paths = ["/doc/draft", "/doc/html/draft"]
+
+[[source]]
+org = "SonarSource"
+hosts = ["docs.sonarsource.com", "rules.sonarsource.com"]
+
+[[source]]
+org = "Semgrep, Inc."
+hosts = ["semgrep.dev", "docs.semgrep.dev"]
+# The documentation moved to docs.semgrep.dev (semgrep.dev/docs/ redirects there).
+# semgrep.dev also serves user-made playground snippets (/s/), registry rules anyone publishes (/r/, /p/) and organisation pages.
+deny_paths = ["/s/", "/p/", "/orgs/", "/registry", "/blog/"]
+
+[[source]]
+org = "Aqua Security (Trivy)"
+hosts = ["trivy.dev"]
+
+[[source]]
+org = "zizmor"
+hosts = ["docs.zizmor.sh"]
+
+[[source]]
+org = "typescript-eslint"
+hosts = ["typescript-eslint.io"]
+
+[[source]]
+org = "Angular (Google)"
+hosts = ["angular.dev"]
+
+[[source]]
+org = "The Rust Project"
+hosts = ["doc.rust-lang.org"]
+
+[[source]]
+org = "PostgreSQL Global Development Group"
+hosts = ["www.postgresql.org"]
+# /about/news/ is submitted by the community; the mailing-list archives (/message-id/, /list/) are in the global list.
+deny_paths = ["/about/news/"]

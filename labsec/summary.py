@@ -1,6 +1,8 @@
 """Run summary: stable JSON (labsec.summary/v1), short human text and exit codes.
 
 Exit codes: 0 ok, 2 blocking findings, 3 lab or tool failure (takes precedence: the lap is incomplete).
+A partial run (`scan --category`) keeps them: its 0 means "the selected tools found nothing blocking", never a pass;
+`partial: true` in the JSON and the PARTIAL line in the text say so, and only `labsec gate` answers PASS.
 """
 
 from __future__ import annotations
@@ -20,7 +22,11 @@ def _clean(value):
     return redact(value) if isinstance(value, str) else value
 
 
-def build_summary(*, project, branch, run_id, engagement_url, tools, counts, blocking_findings, errors, scope=None) -> dict:
+def build_summary(
+    *, project, branch, run_id, engagement_url, tools, counts, blocking_findings, errors, scope=None, categories=None
+) -> dict:
+    """`categories` is `{"selected": [...], "not_evaluated": [...]}` for a scan that went through the category logic:
+    it adds `partial` (true when something was not evaluated) and `categories`; a partial run also gets `blocking_split`."""
     clean_tools = []
     for tool in tools:
         if tool["status"] not in TOOL_STATUSES:
@@ -28,6 +34,8 @@ def build_summary(*, project, branch, run_id, engagement_url, tools, counts, blo
         entry = {"name": tool["name"], "status": tool["status"], "findings": int(tool.get("findings", 0))}
         if tool.get("reason"):
             entry["reason"] = _clean(tool["reason"])
+        if tool.get("artifact"):  # additive: a file kept in the run folder (the Syft SBOM), never imported
+            entry["artifact"] = _clean(tool["artifact"])
         clean_tools.append(entry)
     blocking = counts.get("blocking", {})
     summary = {
@@ -54,6 +62,15 @@ def build_summary(*, project, branch, run_id, engagement_url, tools, counts, blo
             "excluded": {str(reason): int(count) for reason, count in sorted(scope.get("excluded", {}).items())},
             "long_line_files": [_clean(path) for path in scope.get("long_line_files", [])],
         }
+    if categories is not None:  # additive: what a category scan evaluated (always present on a scan, false on the full lap)
+        not_evaluated = [str(name) for name in categories.get("not_evaluated", [])]
+        summary["partial"] = bool(not_evaluated)
+        summary["categories"] = {"selected": [str(name) for name in categories["selected"]], "not_evaluated": not_evaluated}
+        if not_evaluated:
+            # `counts.blocking` stays product-wide, as on the full lap; this says how much of it the tools of this run found.
+            ran = {t["name"] for t in clean_tools if t["status"] != "skipped"}
+            found = sum(1 for finding in summary["blocking_findings"] if finding["tool"] in ran)
+            summary["blocking_split"] = {"from_tools_run": found, "from_tools_not_run": len(summary["blocking_findings"]) - found}
     return summary
 
 
@@ -79,13 +96,24 @@ def render_text(summary: dict, max_findings: int = 8) -> str:
     tools = ", ".join(
         f"{t['name']} {t['status']}" + (f" ({t['findings']})" if t["status"] == "ok" else "") for t in summary["tools"]
     )
-    lines = [
-        f"LabSecurity | {summary['project']} @ {summary['branch']} | run {summary['run_id']}",
+    split = summary.get("blocking_split")
+    product_wide = (
+        f" product-wide: {split['from_tools_run']} from tools run, {split['from_tools_not_run']} from tools not run" if split else ""
+    )
+    lines = [f"LabSecurity | {summary['project']} @ {summary['branch']} | run {summary['run_id']}"]
+    if summary.get("partial"):
+        lines.append(
+            "PARTIAL RUN - not a pass. Not evaluated: "
+            + ", ".join(summary["categories"]["not_evaluated"])
+            + " (only `labsec gate` answers PASS)"
+        )
+    lines += [
         f"tools: {tools or 'none'}",
         f"new {counts['new']} | open {counts['open']} | closed {counts['closed']} | "
         f"blocking {blocking_total(summary)} ("
         + ", ".join(f"{sev} {blocking[sev]}" for sev in SEVERITIES)
-        + ")",
+        + ")"
+        + product_wide,
     ]
     scope = summary.get("scope")
     if scope:

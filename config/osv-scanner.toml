@@ -1,0 +1,2 @@
+# LabSecurity's OSV-Scanner configuration (used with --config, so an osv-scanner.toml inside a scanned project cannot
+# hide a vulnerability). Nothing is ignored here on purpose: accepting a risk is a human decision, not a scanner setting.

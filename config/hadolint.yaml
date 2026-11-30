@@ -1,0 +1,4 @@
+# LabSecurity's Hadolint configuration (used with --config, so a .hadolint.yaml inside a scanned project cannot turn
+# rules off). Every rule stays on; trusted registries and ignore lists are intentionally empty.
+failure-threshold: info
+ignored: []
