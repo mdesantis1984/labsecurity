@@ -2,7 +2,7 @@
 # 2026-11-29 with cosign v3.0.2 verify-blob (identity: github.com/opengrep/opengrep/.github/workflows/<workflow>@refs/heads/main,
 # issuer: token.actions.githubusercontent.com). Both SHA-256 values below also equal the digest GitHub reports for the
 # release assets and the hash of a fresh download (docs/VERSIONS.md).
-FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 ARG OPENGREP_VERSION=v2.1.0
 ARG OPENGREP_SHA256_X86=d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
